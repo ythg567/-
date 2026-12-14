@@ -1678,7 +1678,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.0.23
+            当前版本 2.0.24
           </div>
         </div>
       )}

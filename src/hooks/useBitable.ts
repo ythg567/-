@@ -70,6 +70,14 @@ export function sortByOrder<T extends { id: string }>(target: T[], orderSource: 
   })
 }
 
+/** 给 Promise 加超时，避免某个飞书 SDK 调用挂起后永久阻塞 */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
+  ])
+}
+
 export function useBitable() {
   const [loading, setLoading] = useState(true)
   const [tableInfoList, setTableInfoList] = useState<ITableInfo[]>([])
@@ -79,36 +87,31 @@ export function useBitable() {
   useEffect(() => {
     let mounted = true
     async function init() {
+      // 阶段 1：只加载必要的元数据（表/字段/视图），带超时，尽快放开界面
+      let infos: ITableInfo[] = []
       try {
-        const sel = await bitable.base.getSelection()
-        let tableMetaList = await bitable.base.getTableMetaList()
+        const sel = await withTimeout(bitable.base.getSelection(), 8000)
+        let tableMetaList = await withTimeout(bitable.base.getTableMetaList(), 12000)
         tableMetaList = (tableMetaList || []).filter((t: any) => !!t.name)
 
-        const infos: ITableInfo[] = []
-        for (const meta of tableMetaList) {
-          const table = await bitable.base.getTableById(meta.id)
-          const fieldMetaList = await table.getFieldMetaList()
-          const viewMetaList = await table.getViewMetaList()
-          // 拉取每个视图的字段列显示顺序（视图字段列表为有序），用于下拉框排序
-          const viewFieldOrders: Record<string, string[]> = {}
-          for (const v of viewMetaList) {
-            try {
-              const view = await table.getViewById(v.id)
-              const vFields = (await view.getFieldMetaList()) || []
-              viewFieldOrders[v.id] = vFields.map((f: any) => f.id)
-            } catch {
-              viewFieldOrders[v.id] = []
+        // 各表的 getTableById / getFieldMetaList / getViewMetaList 并行，缩短串行等待
+        infos = await Promise.all(
+          tableMetaList.map(async (meta: any) => {
+            const table = await withTimeout(bitable.base.getTableById(meta.id), 12000)
+            const [fieldMetaList, viewMetaList] = await Promise.all([
+              withTimeout(table.getFieldMetaList(), 12000).catch(() => []),
+              withTimeout(table.getViewMetaList(), 12000).catch(() => [])
+            ])
+            return {
+              id: meta.id,
+              name: meta.name,
+              table,
+              fieldMetaList: (fieldMetaList as IFieldMeta[]) || [],
+              viewMetaList: (viewMetaList as IViewMeta[]) || [],
+              viewFieldOrders: {} as Record<string, string[]>
             }
-          }
-          infos.push({
-            id: meta.id,
-            name: meta.name,
-            table,
-            fieldMetaList,
-            viewMetaList,
-            viewFieldOrders
           })
-        }
+        )
 
         if (!mounted) return
         setTableInfoList(infos)
@@ -121,7 +124,29 @@ export function useBitable() {
       } catch (err: any) {
         if (mounted) setError(err?.message || '初始化失败')
       } finally {
+        // 关键：不再等待「视图字段顺序」，界面先打开
         if (mounted) setLoading(false)
+      }
+
+      // 阶段 2：后台并行拉取每个视图的字段列顺序（仅用于下拉排序），失败/超时不影响主界面
+      if (!mounted || infos.length === 0) return
+      for (const info of infos) {
+        const pairs = (info.viewMetaList || []).map(async (v) => {
+          try {
+            const view: any = await withTimeout<any>(info.table.getViewById(v.id), 6000)
+            const vFields: any[] = (await withTimeout<any[]>(view.getFieldMetaList(), 6000)) || []
+            return [v.id, vFields.map((f: any) => String(f.id))] as [string, string[]]
+          } catch {
+            return [v.id, [] as string[]] as [string, string[]]
+          }
+        })
+        const orders = await Promise.all(pairs)
+        if (!mounted) return
+        const orderMap: Record<string, string[]> = {}
+        for (const [vid, ids] of orders) orderMap[vid] = ids
+        setTableInfoList((prev) =>
+          prev.map((t) => (t.id === info.id ? { ...t, viewFieldOrders: orderMap } : t))
+        )
       }
     }
     init()
