@@ -39,6 +39,16 @@ export interface DownloadConfig {
   downloadExecution: 'browser'
   /** 导出 ef2 队列文件时，IDM 保存附件的基础本地路径 */
   ef2BasePath: string
+  /** 公式字段（返回附件），会作为额外附件来源扫描 */
+  formulaFieldId?: string
+  /** 下载后标记：成功后写入标记字段的值 */
+  markValue?: any
+  /** 下载后标记 / 仅下载未标记记录 使用的字段 ID */
+  markFieldId?: string
+  /** 是否仅下载未标记记录 */
+  onlyUnmarked?: boolean
+  /** 是否下载成功后标记记录 */
+  markAfterDownload?: boolean
 }
 
 export interface AttachmentItem {
@@ -93,6 +103,8 @@ export interface BitableApis {
   fetchRecords: (tableId: string, viewId: string, selectedRecordIds?: string[]) => Promise<IRecord[]>
   getCellString: (tableId: string, fieldId: string, recordId: string) => Promise<string>
   getAttachmentUrl: (tableId: string, token: string, fieldId: string, recordId: string) => Promise<string>
+  getCellValue?: (tableId: string, fieldId: string, recordId: string) => Promise<any>
+  setCellValue?: (tableId: string, fieldId: string, recordId: string, value: any) => Promise<boolean>
 }
 
 async function withRetry<T>(fn: () => Promise<T>, retries = 2, delayMs = 800): Promise<T> {
@@ -143,6 +155,8 @@ export class AttachmentDownloader {
   private cancelled = false
   /** 预览阶段已拉取的记录缓存，导出阶段直接复用，避免重复请求飞书接口拖慢速度 */
   private recordsCache?: { key: string; records: any[] }
+  /** 已成功下载的字节缓存（按 order），供失败项重试后重新打包 ZIP */
+  private blobCache = new Map<number, Blob>()
 
   constructor(config: DownloadConfig, apis: BitableApis, zipName: string, fieldMap?: Map<string, string>) {
     this.config = config
@@ -170,6 +184,7 @@ export class AttachmentDownloader {
 
   async start(selectedRecordIds?: string[]) {
     this.usedNames.clear()
+    this.blobCache.clear()
     this.cellList = []
     this.recordList = []
     this.emit({ type: 'info', message: '正在读取记录...' })
@@ -185,7 +200,9 @@ export class AttachmentDownloader {
       return
     }
 
-    this.buildLists(records)
+    // 「仅下载未标记记录」过滤
+    const filtered = await this.filterUnmarkedRecords(records)
+    this.buildLists(filtered)
     await this.applyFileNames()
     await this.applyFolderPath()
 
@@ -208,6 +225,8 @@ export class AttachmentDownloader {
       } else {
         await this.downloadIndividual()
       }
+      // 下载成功后写回标记字段
+      await this.markDownloadedRecords()
     } catch (err: any) {
       this.emit({ type: 'warn', message: err?.message || '下载过程出现错误' })
     } finally {
@@ -219,8 +238,13 @@ export class AttachmentDownloader {
   }
 
   private buildCells(records: IRecord[]) {
+    // 公式字段（返回附件）作为额外附件来源，去重后一并扫描
+    const fieldIds = [...this.config.attachmentFieldIds]
+    if (this.config.formulaFieldId && !fieldIds.includes(this.config.formulaFieldId)) {
+      fieldIds.push(this.config.formulaFieldId)
+    }
     for (const record of records) {
-      for (const fieldId of this.config.attachmentFieldIds) {
+      for (const fieldId of fieldIds) {
         const cell = record.fields[fieldId]
         if (!Array.isArray(cell)) continue
         for (const att of cell) {
@@ -269,6 +293,59 @@ export class AttachmentDownloader {
     let i = 1
     for (const c of this.cellList) c.order = i++
     for (const r of this.recordList) r.order = i++
+  }
+
+  /** 判断标记字段的值是否表示「已标记」 */
+  private isMarked(value: any): boolean {
+    if (value === true) return true
+    if (typeof value === 'string') return value.trim().length > 0
+    if (typeof value === 'number') return value !== 0
+    if (Array.isArray(value)) return value.length > 0
+    if (value && typeof value === 'object') {
+      if ('text' in value) return String((value as any).text || '').trim().length > 0
+      if ('checked' in value) return !!(value as any).checked
+      return true
+    }
+    return false
+  }
+
+  /**
+   * 「仅下载未标记记录」：按标记字段过滤掉已标记的记录。
+   * 通过 getCellValue 读取每个记录的标记值（API 不可用时不过滤）。
+   */
+  private async filterUnmarkedRecords(records: IRecord[]): Promise<IRecord[]> {
+    const { onlyUnmarked, markFieldId } = this.config
+    if (!onlyUnmarked || !markFieldId || !this.apis.getCellValue) return records
+    const kept = await Promise.all(
+      records.map(async (r) => {
+        try {
+          const value = await this.apis.getCellValue!(this.config.tableId, markFieldId, r.recordId)
+          return this.isMarked(value) ? null : r
+        } catch {
+          return r // 读取失败时保守处理：保留记录
+        }
+      })
+    )
+    return kept.filter((r): r is IRecord => !!r)
+  }
+
+  /** 「下载后标记」：对有成功下载附件的记录写入标记值 */
+  private async markDownloadedRecords() {
+    const { markAfterDownload, markFieldId, markValue } = this.config
+    if (!markAfterDownload || !markFieldId || !this.apis.setCellValue) return
+    const markedRecordIds = new Set<string>()
+    for (const cell of this.cellList) {
+      if (this.blobCache.has(cell.order)) markedRecordIds.add(cell.recordId)
+    }
+    if (markedRecordIds.size === 0) return
+    this.emit({ type: 'info', message: `正在标记 ${markedRecordIds.size} 条已下载记录...` })
+    for (const recordId of markedRecordIds) {
+      try {
+        await this.apis.setCellValue(this.config.tableId, markFieldId, recordId, markValue ?? true)
+      } catch {
+        /* 单条标记失败不影响整体 */
+      }
+    }
   }
 
   private buildRecordContent(record: IRecord): string {
@@ -479,6 +556,8 @@ export class AttachmentDownloader {
       const cell = this.cellList[i]
       const blob = blobs[i]
       if (!blob) continue
+      // 缓存成功字节，供失败项重试后只用新的 blob 重新打包
+      this.blobCache.set(cell.order, blob)
       const finalName = getUniqueName(cell.displayName, '', this.usedNames)
       this.triggerDownload(blob, finalName)
       // 触发浏览器下载后标记为最终成功（fetchFile 里已 success，这里不必重复）
@@ -507,6 +586,7 @@ export class AttachmentDownloader {
       const cell = this.cellList[i]
       const blob = blobs[i]
       if (!blob) continue
+      this.blobCache.set(cell.order, blob)
       const finalName = getUniqueName(cell.displayName, cell.path, this.usedNames)
       zip.file(`${cell.path}${finalName}`, blob)
       added++
@@ -534,6 +614,67 @@ export class AttachmentDownloader {
       }
     )
     saveAs(content, `${this.zipName}.zip`)
+  }
+
+  /**
+   * 单独重试下载失败的文件（按序号）。复用上一次构建的 cellList 与已成功的 blob 缓存，
+   * 只重新拉取指定文件；ZIP 模式下会把重试成功的文件与之前成功的一起重新打包。
+   */
+  async retryFailed(indices: number[]) {
+    if (!indices || indices.length === 0 || this.cellList.length === 0) return
+    this.cancelled = false
+    const targets = this.cellList.filter((c) => indices.includes(c.order))
+    if (targets.length === 0) return
+
+    this.emit({ type: 'info', message: `正在重新下载 ${targets.length} 个失败文件...` })
+    const limit = Math.max(1, this.config.concurrency || 10)
+    const results = await mapWithConcurrency(targets, limit, (cell) => this.fetchFile(cell))
+
+    let retried = 0
+    for (let i = 0; i < targets.length; i++) {
+      const cell = targets[i]
+      const blob = results[i]
+      if (!blob) continue
+      retried++
+      if (this.config.downloadMode === 'zip') {
+        this.blobCache.set(cell.order, blob)
+      } else {
+        const finalName = getUniqueName(cell.displayName, '', this.usedNames)
+        this.triggerDownload(blob, finalName)
+        await new Promise((r) => setTimeout(r, 120))
+      }
+    }
+
+    if (this.config.downloadMode === 'zip' && retried > 0) {
+      // 重新打包：已成功的 blob + 本次重试成功的 blob
+      const zip = new JSZip()
+      let added = 0
+      for (const cell of this.cellList) {
+        const blob = this.blobCache.get(cell.order)
+        if (!blob) continue
+        const finalName = getUniqueName(cell.displayName, cell.path, this.usedNames)
+        zip.file(`${cell.path}${finalName}`, blob)
+        added++
+      }
+      for (const rec of this.recordList) {
+        const blob = new Blob([rec.content], { type: 'text/plain;charset=utf-8' })
+        const finalName = getUniqueName(rec.displayName, rec.path, this.usedNames)
+        zip.file(`${rec.path}${finalName}`, blob)
+        added++
+      }
+      if (added > 0) {
+        this.emit({ type: 'info', message: '正在生成 ZIP...' })
+        const content = await zip.generateAsync(
+          { type: 'blob', compression: 'STORE' },
+          (metadata) => this.emit({ type: 'packaging', percentage: Number(metadata.percent.toFixed(1)) })
+        )
+        saveAs(content, `${this.zipName}.zip`)
+      }
+    }
+
+    await this.markDownloadedRecords()
+    this.emit({ type: 'info', message: `重试完成，成功 ${retried} / ${targets.length}` })
+    this.emit({ type: 'finished' })
   }
 
   /**

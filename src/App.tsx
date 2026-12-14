@@ -262,6 +262,8 @@ export default function App() {
     getSelectedRecordIds,
     getCellString,
     getAttachmentUrl,
+    getCellValue,
+    setCellValue,
     checkDownloadPermission,
     showToast
   } = useBitable()
@@ -290,6 +292,8 @@ export default function App() {
   const [progressMode, setProgressMode] = useState<'download' | 'export'>('download')
   /** 当前正在运行/最近完成的下载器实例，用于「取消」 */
   const activeDownloaderRef = useRef<AttachmentDownloader | null>(null)
+  /** 保留最近一次下载器实例（finished 后仍在），供失败项单独重试复用缓存 */
+  const retryDownloaderRef = useRef<AttachmentDownloader | null>(null)
   /** 用户是否点击了取消 */
   const cancelledRef = useRef(false)
 
@@ -471,6 +475,16 @@ export default function App() {
   )
   const urlFields = useMemo(
     () => fields.filter((f) => f.type === FieldType.Text || f.type === FieldType.Url),
+    [fields]
+  )
+  // 公式字段（下载来源之一：返回附件的公式）
+  const formulaFields = useMemo(
+    () => fields.filter((f) => f.type === FieldType.Formula),
+    [fields]
+  )
+  // 可作为「下载后标记」的字段：勾选框 / 文本
+  const markFields = useMemo(
+    () => fields.filter((f) => f.type === FieldType.Checkbox || f.type === FieldType.Text),
     [fields]
   )
   const allExportableFields = useMemo(
@@ -679,6 +693,9 @@ export default function App() {
     if (form.folderClassification && form.folderLevels.some((l) => !l.fieldId)) {
       return '请为每个目录层级选择字段'
     }
+    if ((form.markAfterDownload || form.onlyUnmarked) && !form.markFieldId) {
+      return '请为下载标记选择一个字段'
+    }
     return null
   }
 
@@ -724,7 +741,14 @@ export default function App() {
       emptyFieldHandling: form.emptyFieldHandling,
       concurrency: form.concurrency,
       downloadExecution: form.downloadExecution,
-      ef2BasePath: form.ef2BasePath
+      ef2BasePath: form.ef2BasePath,
+      formulaFieldId: form.formulaFieldId,
+      markAfterDownload: form.markAfterDownload,
+      onlyUnmarked: form.onlyUnmarked,
+      markFieldId: form.markFieldId,
+      markValue: form.markFieldId
+        ? (fields.find((f) => f.id === form.markFieldId)?.type === FieldType.Checkbox ? true : '已下载')
+        : true
     }
 
     setFileItems(new Map())
@@ -742,11 +766,14 @@ export default function App() {
 
     const downloader = new AttachmentDownloader(
       config,
-      { fetchRecords, getCellString, getAttachmentUrl },
-      activeTable?.name || '附件下载',
+      { fetchRecords, getCellString, getAttachmentUrl, getCellValue, setCellValue },
+      form.zipNaming === 'custom' && form.zipNameCustom.trim()
+        ? sanitizeFileName(form.zipNameCustom.trim())
+        : activeTable?.name || '附件下载',
       fieldMap
     )
     activeDownloaderRef.current = downloader
+    retryDownloaderRef.current = downloader
 
     downloader.on((event) => {
       switch (event.type) {
@@ -843,7 +870,8 @@ export default function App() {
       emptyFieldHandling: 'ignore',
       concurrency: form.concurrency,
       downloadExecution: form.downloadExecution,
-      ef2BasePath: form.ef2BasePath
+      ef2BasePath: form.ef2BasePath,
+      formulaFieldId: form.formulaFieldId
     }
 
     const downloader = new AttachmentDownloader(
@@ -998,6 +1026,15 @@ export default function App() {
     showToast('正在取消，请稍候...', 'info')
   }
 
+  /** 单独重新下载指定序号的失败文件（复用上一次的下载器与已成功缓存） */
+  const handleRetryFailed = async (indices: number[]) => {
+    const downloader = retryDownloaderRef.current
+    if (!downloader || indices.length === 0) return
+    setIsDownloading(true)
+    setDetailTab('failed')
+    await downloader.retryFailed(indices)
+  }
+
   const handleCopyMemberId = async () => {
     try {
       await navigator.clipboard.writeText(memberInfo.id)
@@ -1133,12 +1170,12 @@ export default function App() {
             />
           </div>
 
-          {/* 基础配置 */}
+          {/* 数据范围 */}
           <div className="card">
-            <div className="card-title">基础配置</div>
+            <div className="card-title">数据范围</div>
 
             <div className="form-row">
-              <label className="form-label">数据表列</label>
+              <label className="form-label">数据表</label>
               <div className="form-control">
                 <select value={form.tableId} onChange={(e) => updateForm('tableId', e.target.value)}>
                   <option value="">请选择数据表</option>
@@ -1153,7 +1190,7 @@ export default function App() {
 
             <div className="form-row">
               <label className="form-label">
-                视图列
+                视图
                 <Info tip="只会下载当前视图中可见的记录" />
               </label>
               <div className="form-control">
@@ -1167,9 +1204,17 @@ export default function App() {
                 </select>
               </div>
             </div>
+          </div>
+
+          {/* 下载来源 */}
+          <div className="card">
+            <div className="card-title">下载来源</div>
 
             <div className="form-row">
-              <label className="form-label">附件字段</label>
+              <label className="form-label">
+                附件字段
+                <Info tip="选择包含附件的字段，可多选" />
+              </label>
               <div className="form-control">
                 <TagSelector
                   options={attachmentFields}
@@ -1183,12 +1228,32 @@ export default function App() {
 
             <div className="form-row">
               <label className="form-label">
-                URL 字段
-                <Info tip="预留字段，当前版本仅做展示" />
+                公式字段
+                <Info tip="若公式字段返回附件，可同时作为下载来源；默认不选" />
+              </label>
+              <div className="form-control">
+                <select
+                  value={form.formulaFieldId}
+                  onChange={(e) => updateForm('formulaFieldId', e.target.value)}
+                >
+                  <option value="">请选择返回附件的公式（默认不选）</option>
+                  {formulaFields.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="form-row">
+              <label className="form-label">
+                下载链接字段
+                <Info tip="存放下载链接的字段（预留，当前默认从附件直链下载）" />
               </label>
               <div className="form-control">
                 <select value={form.urlFieldId} onChange={(e) => updateForm('urlFieldId', e.target.value)}>
-                  <option value="">请选择 URL 字段</option>
+                  <option value="">请选择存放下载链接的字段</option>
                   {urlFields.map((f) => (
                     <option key={f.id} value={f.id}>
                       {f.name}
@@ -1254,8 +1319,9 @@ export default function App() {
             </div>
           )}
 
-          {/* 文件命名与导出字段 */}
+          {/* 命名与目录 */}
           <div className="card">
+            <div className="card-title">命名与目录</div>
             <div className="form-row">
               <label className="form-label">文件命名方式</label>
               <div className="form-control">
@@ -1422,28 +1488,112 @@ export default function App() {
           <div className="card">
             <div className="card-title">下载配置</div>
             <div className="form-row">
-              <label className="form-label">下载执行方式</label>
+              <label className="form-label">
+                下载工具
+                <button
+                  type="button"
+                  className="inline-link"
+                  onClick={() =>
+                    showToast(
+                      '工具对比：浏览器下载（无需安装、受并发限制）｜IDM 队列 ef2（多线程加速、支持多级目录，需装 IDM + ef2.exe）',
+                      'info'
+                    )
+                  }
+                >
+                  工具对比
+                </button>
+              </label>
               <div className="form-control">
                 <select value="browser" disabled>
-                  <option value="browser">浏览器直接下载</option>
+                  <option value="browser">浏览器下载</option>
                 </select>
-                <div className="hint">当前版本仅支持浏览器直接下载</div>
+                <div className="hint">如需 IDM 多线程加速，请使用下方「导出 IDM 队列文件（.ef2）」</div>
               </div>
             </div>
 
             <div className="form-row">
-              <label className="form-label">下载方式</label>
+              <label className="form-label">输出方式</label>
               <div className="form-control">
                 <select
                   value={form.downloadMode}
                   onChange={(e) => updateForm('downloadMode', e.target.value as 'zip' | 'individual')}
                 >
-                  <option value="zip">zip 打包下载</option>
+                  <option value="zip">打包为 ZIP 下载</option>
                   <option value="individual">单独下载</option>
                 </select>
               </div>
             </div>
+
+            <div className="form-row">
+              <label className="form-label">ZIP 命名方式</label>
+              <div className="form-control">
+                <select
+                  value={form.zipNaming}
+                  onChange={(e) => updateForm('zipNaming', e.target.value as 'table' | 'custom')}
+                >
+                  <option value="table">数据表名称（默认）</option>
+                  <option value="custom">自定义名称</option>
+                </select>
+                {form.zipNaming === 'custom' && (
+                  <input
+                    type="text"
+                    style={{ marginTop: 8 }}
+                    placeholder="输入 ZIP 文件名（不含 .zip）"
+                    value={form.zipNameCustom}
+                    onChange={(e) => updateForm('zipNameCustom', e.target.value)}
+                  />
+                )}
+              </div>
+            </div>
           </div>
+
+          {/* 下载标记 */}
+          <div className="card toggle-card">
+            <div className="toggle-row">
+              <span className="toggle-label">
+                下载后标记
+                <Info tip="下载成功后，把对应记录标记为已下载（需选择标记字段）" />
+              </span>
+              <Switch checked={form.markAfterDownload} onChange={(v) => updateForm('markAfterDownload', v)} />
+            </div>
+          </div>
+
+          <div className="card toggle-card">
+            <div className="toggle-row">
+              <span className="toggle-label">
+                仅下载未标记记录
+                <Info tip="跳过已标记的记录，只下载未标记的（需选择标记字段）" />
+              </span>
+              <Switch checked={form.onlyUnmarked} onChange={(v) => updateForm('onlyUnmarked', v)} />
+            </div>
+          </div>
+
+          {(form.markAfterDownload || form.onlyUnmarked) && (
+            <div className="card">
+              <div className="form-row">
+                <label className="form-label">
+                  标记字段
+                  <Info tip="勾选框字段写入「是」，文本字段写入「已下载」" />
+                </label>
+                <div className="form-control">
+                  <select
+                    value={form.markFieldId}
+                    onChange={(e) => updateForm('markFieldId', e.target.value)}
+                  >
+                    <option value="">请选择标记字段</option>
+                    {markFields.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                  {!form.markFieldId && (
+                    <div className="hint">请选择一个勾选框或文本字段作为下载标记</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="footer-actions">
             <button className="btn-secondary" onClick={() => handleDownload(true)} disabled={isDownloading}>
@@ -1528,7 +1678,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.0.22
+            当前版本 2.0.23
           </div>
         </div>
       )}
@@ -1562,6 +1712,7 @@ export default function App() {
               setDetailTab={setDetailTab}
               downloadLog={downloadLog}
               onCancel={handleCancel}
+              onRetryFailed={handleRetryFailed}
               onClose={() => setProgressOpen(false)}
             />
           </div>
@@ -1764,6 +1915,7 @@ interface DownloadProgressBodyProps {
   setDetailTab: (tab: 'all' | 'running' | 'failed') => void
   downloadLog: string[]
   onCancel: () => void
+  onRetryFailed: (indices: number[]) => void
   onClose: () => void
 }
 
@@ -1780,6 +1932,7 @@ function DownloadProgressBody({
   setDetailTab,
   downloadLog,
   onCancel,
+  onRetryFailed,
   onClose
 }: DownloadProgressBodyProps) {
   const items = useMemo(() => Array.from(fileItems.values()).sort((a, b) => a.index - b.index), [fileItems])
@@ -1921,7 +2074,19 @@ function DownloadProgressBody({
                     <div className="download-file-name" title={item.name}>
                       {item.name}
                     </div>
-                    <StatusBadge status={item.status} />
+                    <div className="download-file-actions">
+                      {(item.status === 'failed' || item.status === 'cancelled') && !isDownloading && (
+                        <button
+                          type="button"
+                          className="retry-btn"
+                          onClick={() => onRetryFailed([item.index])}
+                          title="仅重新下载这个文件"
+                        >
+                          重新下载
+                        </button>
+                      )}
+                      <StatusBadge status={item.status} />
+                    </div>
                   </div>
                   <div className="download-file-progress-row">
                     <div className="download-progress-bar tiny">
@@ -1957,6 +2122,14 @@ function DownloadProgressBody({
         {isDownloading && (
           <button className="btn-secondary" onClick={onCancel}>
             取消
+          </button>
+        )}
+        {!isDownloading && failedCount > 0 && progressMode === 'download' && (
+          <button
+            className="btn-secondary"
+            onClick={() => onRetryFailed(items.filter((i) => i.status === 'failed' || i.status === 'cancelled').map((i) => i.index))}
+          >
+            重试全部失败
           </button>
         )}
         {isAllDone && (

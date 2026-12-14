@@ -29,6 +29,18 @@ export interface FormState {
   emptyFieldHandling: 'ignore' | 'keep'
   /** 导出 ef2 队列文件时，IDM 保存附件的基础本地路径（Windows 路径） */
   ef2BasePath: string
+  /** 公式字段（返回附件），默认不选 */
+  formulaFieldId: string
+  /** ZIP 命名方式：table=数据表名称（默认）/ custom=自定义 */
+  zipNaming: 'table' | 'custom'
+  /** 自定义 ZIP 名称（zipNaming=custom 时生效） */
+  zipNameCustom: string
+  /** 下载成功后标记记录 */
+  markAfterDownload: boolean
+  /** 仅下载未标记记录 */
+  onlyUnmarked: boolean
+  /** 用于「下载后标记 / 仅下载未标记记录」的字段（勾选框或文本） */
+  markFieldId: string
   /** 同时下载的文件并发数（越大越快，过大会触发限流） */
   concurrency: number
   /** 下载执行方式，当前仅支持浏览器直接下载 */
@@ -58,6 +70,12 @@ export const defaultForm: FormState = {
   folderClassification: false,
   folderLevels: [],
   ef2BasePath: '',
+  formulaFieldId: '',
+  zipNaming: 'table',
+  zipNameCustom: '',
+  markAfterDownload: false,
+  onlyUnmarked: false,
+  markFieldId: '',
   recordContent: false,
   exportFormat: 'txt',
   exportFieldIds: [],

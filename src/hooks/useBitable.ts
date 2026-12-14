@@ -206,6 +206,34 @@ export function useBitable() {
     [getTableInfo]
   )
 
+  // 读取单元格原始值（用于「仅下载未标记记录」判断）
+  const getCellValue = useCallback(
+    async (tableId: string, fieldId: string, recordId: string): Promise<any> => {
+      const info = getTableInfo(tableId)
+      if (!info || !fieldId || !recordId) return null
+      try {
+        return await info.table.getCellValue(fieldId, recordId)
+      } catch {
+        return null
+      }
+    },
+    [getTableInfo]
+  )
+
+  // 写入单元格（用于「下载后标记」）
+  const setCellValue = useCallback(
+    async (tableId: string, fieldId: string, recordId: string, value: any): Promise<boolean> => {
+      const info = getTableInfo(tableId)
+      if (!info || !fieldId || !recordId) return false
+      try {
+        return await info.table.setCellValue(fieldId, recordId, value)
+      } catch {
+        return false
+      }
+    },
+    [getTableInfo]
+  )
+
   const checkDownloadPermission = useCallback(async () => {
     try {
       const { base, PermissionEntity, OperationType } = await import('@lark-base-open/js-sdk')
@@ -237,6 +265,8 @@ export function useBitable() {
     getSelectedRecordIds,
     getCellString,
     getAttachmentUrl,
+    getCellValue,
+    setCellValue,
     checkDownloadPermission,
     showToast
   }

@@ -1621,6 +1621,40 @@ input:disabled {
   color: #646a73;
   margin-bottom: 6px;
 }
+
+/* 下载配置里的蓝色内嵌链接（工具对比） */
+.inline-link {
+  background: none;
+  border: none;
+  color: #3370ff;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 6px;
+  margin-left: 4px;
+}
+.inline-link:hover {
+  text-decoration: underline;
+}
+
+/* 失败项「重新下载」按钮 */
+.download-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.retry-btn {
+  background: #eef2ff;
+  color: #3370ff;
+  border: 1px solid #d6e0ff;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.retry-btn:hover {
+  background: #dfe8ff;
+}
 .form-group input {
   width: 100%;
   box-sizing: border-box;
