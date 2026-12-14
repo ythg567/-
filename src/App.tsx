@@ -1686,7 +1686,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.0.25
+            当前版本 2.0.26
           </div>
         </div>
       )}
@@ -2111,7 +2111,13 @@ function DownloadProgressBody({
                 </div>
               ))}
               {filteredItems.length === 0 && (
-                <div className="download-empty">暂无记录</div>
+                <div className="download-empty">
+                  {detailTab === 'running' && isAllDone
+                    ? '全部文件已完成'
+                    : detailTab === 'failed' && isAllDone
+                      ? '没有失败文件'
+                      : '暂无记录'}
+                </div>
               )}
             </div>
           </div>

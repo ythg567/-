@@ -574,12 +574,106 @@ export class AttachmentDownloader {
     }
   }
 
+  /** 单个 ZIP 分卷上限：超过后切成多个 ZIP，避免一次性构造超大 Blob 失败 */
+  private static readonly ZIP_PART_LIMIT = 350 * 1024 * 1024
+
+  /**
+   * 分卷打包并下载。
+   * 飞书 webview 内存有限，一次性把数 GB 内容构造成单个 Blob 会报
+   * "Bug: can't construct the Blob"（JSZip generateAsync type:blob），
+   * 因此按累计大小拆成多个 ZIP，每卷单独生成，保证都能落盘。
+   */
+  private async saveZipParts(entries: { path: string; blob: Blob }[], baseName: string) {
+    const LIMIT = AttachmentDownloader.ZIP_PART_LIMIT
+    const packs: { entries: { path: string; blob: Blob }[]; size: number }[] = []
+    let current: { path: string; blob: Blob }[] = []
+    let size = 0
+
+    for (const entry of entries) {
+      // 单个文件就超过上限时不塞进 ZIP，直接单独下载，避免撑爆内存
+      if (entry.blob.size > LIMIT) {
+        this.emit({ type: 'warn', message: `${entry.path} 超过单卷上限，已改为单独下载` })
+        this.triggerDownload(entry.blob, entry.path.split('\\').pop() || '附件')
+        continue
+      }
+      if (size > 0 && size + entry.blob.size > LIMIT) {
+        packs.push({ entries: current, size })
+        current = []
+        size = 0
+      }
+      current.push(entry)
+      size += entry.blob.size
+    }
+    if (current.length > 0) packs.push({ entries: current, size })
+
+    if (packs.length === 0) {
+      this.emit({ type: 'warn', message: '没有可打包的内容，未生成 ZIP。' })
+      return
+    }
+
+    const total = packs.length
+    let done = 0
+    for (let i = 0; i < total; i++) {
+      const name = total === 1 ? `${baseName}.zip` : `${baseName}_part${i + 1}.zip`
+      this.emit({
+        type: 'info',
+        message: total > 1 ? `正在生成 ${name}（第 ${i + 1}/${total} 卷）...` : '正在生成 ZIP...'
+      })
+      await this.generateZipSafe(packs[i].entries, name, (p) => {
+        const percent = ((done + p / 100) / total) * 100
+        this.emit({ type: 'packaging', percentage: Number(percent.toFixed(1)) })
+      })
+      done++
+      // 多个下载之间留出间隔，避免浏览器/飞书拦截连续下载
+      if (i < total - 1) await new Promise((r) => setTimeout(r, 400))
+    }
+    if (total > 1) {
+      this.emit({ type: 'info', message: `共生成 ${total} 个分卷，请全部保存并分别解压` })
+    }
+  }
+
+  /** 生成一卷 ZIP；若浏览器仍无法构造 Blob，自动拆半重试，最后降级为单独下载 */
+  private async generateZipSafe(
+    entries: { path: string; blob: Blob }[],
+    name: string,
+    onProgress: (percent: number) => void
+  ) {
+    if (entries.length === 0) return
+    const zip = new JSZip()
+    for (const e of entries) zip.file(e.path, e.blob)
+    try {
+      // STORE 不压缩，速度最快；每卷单独构造 Blob，内存峰值可控
+      const content = await zip.generateAsync(
+        { type: 'blob', compression: 'STORE' },
+        (metadata) => onProgress(metadata.percent)
+      )
+      saveAs(content, name)
+    } catch (err: any) {
+      this.emit({
+        type: 'warn',
+        message: `${name} 生成失败（${err?.message || '未知错误'}），正在自动拆分重试...`
+      })
+      if (entries.length === 1) {
+        this.emit({ type: 'warn', message: `${entries[0].path} 无法打包，已改为单独下载` })
+        this.triggerDownload(entries[0].blob, entries[0].path.split('\\').pop() || '附件')
+        return
+      }
+      const mid = Math.ceil(entries.length / 2)
+      const dot = name.lastIndexOf('.')
+      const stem = dot > 0 ? name.slice(0, dot) : name
+      const ext = dot > 0 ? name.slice(dot) : '.zip'
+      await this.generateZipSafe(entries.slice(0, mid), `${stem}_a${ext}`, (p) => onProgress(p / 2))
+      await new Promise((r) => setTimeout(r, 400))
+      await this.generateZipSafe(entries.slice(mid), `${stem}_b${ext}`, (p) => onProgress(50 + p / 2))
+    }
+  }
+
   private async downloadAsZip() {
     const limit = Math.max(1, this.config.concurrency || 6)
     // 并发拉取所有附件字节；取消后仍把已成功拉取的部分打包
     const blobs = await mapWithConcurrency(this.cellList, limit, (cell) => this.fetchFile(cell))
 
-    const zip = new JSZip()
+    const entries: { path: string; blob: Blob }[] = []
     let added = 0
 
     for (let i = 0; i < this.cellList.length; i++) {
@@ -588,13 +682,13 @@ export class AttachmentDownloader {
       if (!blob) continue
       this.blobCache.set(cell.order, blob)
       const finalName = getUniqueName(cell.displayName, cell.path, this.usedNames)
-      zip.file(`${cell.path}${finalName}`, blob)
+      entries.push({ path: `${cell.path}${finalName}`, blob })
       added++
     }
     for (const rec of this.recordList) {
       const blob = new Blob([rec.content], { type: 'text/plain;charset=utf-8' })
       const finalName = getUniqueName(rec.displayName, rec.path, this.usedNames)
-      zip.file(`${rec.path}${finalName}`, blob)
+      entries.push({ path: `${rec.path}${finalName}`, blob })
       added++
       const size = this.recordSize(rec.content)
       this.emitFileProgress(rec.order, rec.displayName, size, size, 'success')
@@ -605,15 +699,7 @@ export class AttachmentDownloader {
       return
     }
 
-    this.emit({ type: 'info', message: '正在生成 ZIP...' })
-    // 用 STORE（不压缩）打包，避免对图片/PDF 做无用压缩，速度最快
-    const content = await zip.generateAsync(
-      { type: 'blob', compression: 'STORE' },
-      (metadata) => {
-        this.emit({ type: 'packaging', percentage: Number(metadata.percent.toFixed(1)) })
-      }
-    )
-    saveAs(content, `${this.zipName}.zip`)
+    await this.saveZipParts(entries, this.zipName)
   }
 
   /**
@@ -646,30 +732,20 @@ export class AttachmentDownloader {
     }
 
     if (this.config.downloadMode === 'zip' && retried > 0) {
-      // 重新打包：已成功的 blob + 本次重试成功的 blob
-      const zip = new JSZip()
-      let added = 0
+      // 重新打包：已成功的 blob + 本次重试成功的 blob，同样按大小分卷
+      const entries: { path: string; blob: Blob }[] = []
       for (const cell of this.cellList) {
         const blob = this.blobCache.get(cell.order)
         if (!blob) continue
         const finalName = getUniqueName(cell.displayName, cell.path, this.usedNames)
-        zip.file(`${cell.path}${finalName}`, blob)
-        added++
+        entries.push({ path: `${cell.path}${finalName}`, blob })
       }
       for (const rec of this.recordList) {
         const blob = new Blob([rec.content], { type: 'text/plain;charset=utf-8' })
         const finalName = getUniqueName(rec.displayName, rec.path, this.usedNames)
-        zip.file(`${rec.path}${finalName}`, blob)
-        added++
+        entries.push({ path: `${rec.path}${finalName}`, blob })
       }
-      if (added > 0) {
-        this.emit({ type: 'info', message: '正在生成 ZIP...' })
-        const content = await zip.generateAsync(
-          { type: 'blob', compression: 'STORE' },
-          (metadata) => this.emit({ type: 'packaging', percentage: Number(metadata.percent.toFixed(1)) })
-        )
-        saveAs(content, `${this.zipName}.zip`)
-      }
+      if (entries.length > 0) await this.saveZipParts(entries, this.zipName)
     }
 
     await this.markDownloadedRecords()
