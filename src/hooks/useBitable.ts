@@ -86,21 +86,28 @@ export function useBitable() {
 
   useEffect(() => {
     let mounted = true
+    // 保底：无论飞书 SDK 多慢/挂起，4 秒内一定放开界面，杜绝无限转圈
+    const safety = setTimeout(() => {
+      if (mounted) setLoading(false)
+    }, 4000)
+
     async function init() {
-      // 阶段 1：只加载必要的元数据（表/字段/视图），带超时，尽快放开界面
+      // 阶段 1：并行加载必要元数据，每个 SDK 调用短超时（3.5s），失败用空值兜底
       let infos: ITableInfo[] = []
       try {
-        const sel = await withTimeout(bitable.base.getSelection(), 8000)
-        let tableMetaList = await withTimeout(bitable.base.getTableMetaList(), 12000)
-        tableMetaList = (tableMetaList || []).filter((t: any) => !!t.name)
+        const [sel, metaResult] = await Promise.all([
+          withTimeout(bitable.base.getSelection(), 3500).catch(() => null),
+          withTimeout(bitable.base.getTableMetaList(), 3500).catch(() => [])
+        ])
+        const tableMetaList = ((metaResult as any[]) || []).filter((t: any) => t && t.name)
 
-        // 各表的 getTableById / getFieldMetaList / getViewMetaList 并行，缩短串行等待
-        infos = await Promise.all(
+        infos = (await Promise.all(
           tableMetaList.map(async (meta: any) => {
-            const table = await withTimeout(bitable.base.getTableById(meta.id), 12000)
+            const table = await withTimeout(bitable.base.getTableById(meta.id), 3500).catch(() => null)
+            if (!table) return null
             const [fieldMetaList, viewMetaList] = await Promise.all([
-              withTimeout(table.getFieldMetaList(), 12000).catch(() => []),
-              withTimeout(table.getViewMetaList(), 12000).catch(() => [])
+              withTimeout(table.getFieldMetaList(), 3500).catch(() => []),
+              withTimeout(table.getViewMetaList(), 3500).catch(() => [])
             ])
             return {
               id: meta.id,
@@ -109,22 +116,22 @@ export function useBitable() {
               fieldMetaList: (fieldMetaList as IFieldMeta[]) || [],
               viewMetaList: (viewMetaList as IViewMeta[]) || [],
               viewFieldOrders: {} as Record<string, string[]>
-            }
+            } as ITableInfo
           })
-        )
+        )).filter((x): x is ITableInfo => !!x)
 
         if (!mounted) return
         setTableInfoList(infos)
         setSelection({
-          tableId: sel?.tableId || infos[0]?.id || '',
-          viewId: sel?.viewId || '',
-          baseId: sel?.baseId || '',
-          recordId: sel?.recordId || ''
+          tableId: (sel as any)?.tableId || infos[0]?.id || '',
+          viewId: (sel as any)?.viewId || '',
+          baseId: (sel as any)?.baseId || '',
+          recordId: (sel as any)?.recordId || ''
         })
       } catch (err: any) {
         if (mounted) setError(err?.message || '初始化失败')
       } finally {
-        // 关键：不再等待「视图字段顺序」，界面先打开
+        clearTimeout(safety)
         if (mounted) setLoading(false)
       }
 
@@ -150,7 +157,7 @@ export function useBitable() {
       }
     }
     init()
-    return () => { mounted = false }
+    return () => { mounted = false; clearTimeout(safety) }
   }, [])
 
   const getTableInfo = useCallback(

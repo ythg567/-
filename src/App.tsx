@@ -551,7 +551,10 @@ export default function App() {
   const handleAddFolderLevel = () => {
     setForm((prev) => ({
       ...prev,
-      folderLevels: [...prev.folderLevels, { fieldId: '' }]
+      folderLevels: [
+        ...prev.folderLevels,
+        { fieldId: '', id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }
+      ]
     }))
   }
 
@@ -563,15 +566,16 @@ export default function App() {
   }
 
   const handleMoveFolderLevel = (index: number, direction: -1 | 1) => {
+    const target = index + direction
+    if (target < 0 || target >= form.folderLevels.length) return
     setForm((prev) => {
       const next = [...prev.folderLevels]
-      const target = index + direction
-      if (target < 0 || target >= next.length) return prev
       const tmp = next[index]
       next[index] = next[target]
       next[target] = tmp
       return { ...prev, folderLevels: next }
     })
+    showToast(direction === -1 ? '已上移一层' : '已下移一层', 'success')
   }
 
   const handlePresetSelect = (id: string) => {
@@ -1443,7 +1447,7 @@ export default function App() {
                 </div>
               </div>
               {form.folderLevels.map((level, index) => (
-                <div className="folder-level-row" key={index}>
+                <div className="folder-level-row" key={level.id || `${level.fieldId}-${index}`}>
                   <span className="folder-level-index">{index + 1}</span>
                   <select
                     value={level.fieldId}
@@ -1459,14 +1463,18 @@ export default function App() {
                   <div className="folder-level-actions">
                     <button
                       type="button"
-                      disabled={index === 0}
+                      data-tip="上移一层"
+                      title="上移一层"
+                      disabled={index === 0 || form.folderLevels.length < 2}
                       onClick={() => handleMoveFolderLevel(index, -1)}
                     >
                       {Icons.arrowUp}
                     </button>
                     <button
                       type="button"
-                      disabled={index === form.folderLevels.length - 1}
+                      data-tip="下移一层"
+                      title="下移一层"
+                      disabled={index === form.folderLevels.length - 1 || form.folderLevels.length < 2}
                       onClick={() => handleMoveFolderLevel(index, 1)}
                     >
                       {Icons.arrowDown}
@@ -1678,7 +1686,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.0.24
+            当前版本 2.0.25
           </div>
         </div>
       )}

@@ -12,7 +12,7 @@ export interface FormState {
   downloadMode: 'zip' | 'individual'
   folderClassification: boolean
   /** 可添加、删除、排序的多级目录字段 */
-  folderLevels: { fieldId: string }[]
+  folderLevels: { fieldId: string; id?: string }[]
   /** 是否导出记录内容（文本文件） */
   recordContent: boolean
   /** 记录内容导出格式 */
