@@ -895,7 +895,10 @@ export class AttachmentDownloader {
 
     const totalBytes = this.cellList.reduce((sum, c) => sum + (c.size || 0), 0)
     this.emit({ type: 'pending', total: this.cellList.length, totalBytes })
-    this.emit({ type: 'info', message: `正在获取 ${this.cellList.length} 个附件的下载直链...` })
+    this.emit({
+      type: 'info',
+      message: `准备阶段：正在插件内获取 ${this.cellList.length} 个附件的飞书直链（此步骤需飞书登录态，必须在插件中完成；随后文件会转到本机客户端下载）...`
+    })
 
     const limit = Math.max(1, Math.min(this.config.concurrency || 10, 15))
     await mapWithConcurrency(this.cellList, limit, async (cell) => {
@@ -905,7 +908,9 @@ export class AttachmentDownloader {
       }
       try {
         await this.resolveUrl(cell)
-        this.emitFileProgress(cell.order, cell.displayName, cell.size, cell.size, 'success')
+        // 桌面模式：这里只是拿到直链，字节并未下载到浏览器。
+        // 用 pending + 0 字节，避免进度条/速度/剩余时间显示假的"下载完成"。
+        this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'pending', '直链已获取，等待本机客户端下载')
       } catch (err: any) {
         cell.fileUrl = undefined
         this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'failed', err?.message || '获取链接失败')

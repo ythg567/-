@@ -1245,6 +1245,17 @@ input:disabled {
   margin-bottom: 16px;
 }
 
+.prepare-hint {
+  background: #e8f3ff;
+  border: 1px solid #cfe3fb;
+  color: #1f5fa8;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-bottom: 16px;
+}
+
 .download-metric {
   display: flex;
   align-items: center;

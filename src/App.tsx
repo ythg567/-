@@ -310,6 +310,8 @@ export default function App() {
   /** 本机客户端当前任务 id 与轮询定时器 */
   const desktopTaskIdRef = useRef<string | null>(null)
   const desktopTimerRef = useRef<number | null>(null)
+  /** 本机客户端下载阶段：preparing=插件内换直链中 / downloading=客户端下载中 / null=非桌面模式 */
+  const [desktopPhase, setDesktopPhase] = useState<'preparing' | 'downloading' | null>(null)
   /** 本机客户端配置（从表单实时生成） */
   const desktopCfg = useMemo<DesktopConfig>(
     () => ({
@@ -847,6 +849,7 @@ export default function App() {
     setIsDownloading(true)
     setProgressOpen(true)
     setProgressMode('download')
+    setDesktopPhase('preparing')
 
     const cfgLocal: DownloadConfig = {
       tableId: form.tableId,
@@ -931,6 +934,7 @@ export default function App() {
         return
       }
       desktopTaskIdRef.current = submit.taskId
+      setDesktopPhase('downloading')
       pollDesktopTask(desktopCfg, submit.taskId)
     } catch (err: any) {
       setIsDownloading(false)
@@ -1008,6 +1012,7 @@ export default function App() {
     setIsDownloading(true)
     setProgressOpen(true)
     setProgressMode('download')
+    setDesktopPhase(null)
     cancelledRef.current = false
 
     const downloader = new AttachmentDownloader(
@@ -2012,7 +2017,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.1.0
+            当前版本 2.1.1
           </div>
         </div>
       )}
@@ -2042,6 +2047,7 @@ export default function App() {
               totalBytes={totalBytes}
               startTime={startTime}
               packagingPercent={packagingPercent}
+              desktopPhase={desktopPhase}
               detailTab={detailTab}
               setDetailTab={setDetailTab}
               downloadLog={downloadLog}
@@ -2245,6 +2251,7 @@ interface DownloadProgressBodyProps {
   totalBytes: number
   startTime: number | null
   packagingPercent: number
+  desktopPhase: 'preparing' | 'downloading' | null
   detailTab: 'all' | 'running' | 'failed'
   setDetailTab: (tab: 'all' | 'running' | 'failed') => void
   downloadLog: string[]
@@ -2262,6 +2269,7 @@ function DownloadProgressBody({
   totalBytes,
   startTime,
   packagingPercent,
+  desktopPhase,
   detailTab,
   setDetailTab,
   downloadLog,
@@ -2304,11 +2312,15 @@ function DownloadProgressBody({
 
   const isAllDone = !isDownloading && !isPackaging
   const headerStatus = useMemo(() => {
-    if (isDownloading) return { text: progressMode === 'export' ? '生成 ef2 队列中...' : '下载中...', color: 'blue' }
+    if (isDownloading) {
+      if (desktopPhase === 'preparing') return { text: '准备中：插件正在获取飞书直链...', color: 'blue' }
+      if (desktopPhase === 'downloading') return { text: '下载中（本机客户端）...', color: 'blue' }
+      return { text: progressMode === 'export' ? '生成 ef2 队列中...' : '下载中...', color: 'blue' }
+    }
     if (failedCount > 0 && completedCount === 0) return { text: '失败', color: 'red' }
     if (failedCount > 0) return { text: '部分完成', color: 'orange' }
     return { text: progressMode === 'export' ? '导出成功' : '下载成功', color: 'green' }
-  }, [isDownloading, completedCount, failedCount, progressMode])
+  }, [isDownloading, completedCount, failedCount, progressMode, desktopPhase])
 
   const filteredItems = useMemo(() => {
     if (detailTab === 'running') return items.filter((i) => i.status === 'pending' || i.status === 'downloading')
@@ -2356,19 +2368,25 @@ function DownloadProgressBody({
           </div>
         </div>
 
-        {/* 速度 / 剩余时间 */}
-        <div className="download-metrics">
-          <div className="download-metric">
-            <span className="download-metric-icon">{Icons.download2}</span>
-            <span className="download-metric-label">下载速度</span>
-            <span className="download-metric-value">{speedText}</span>
+        {/* 速度 / 剩余时间（准备阶段不显示，避免误以为在插件里下载） */}
+        {desktopPhase === 'preparing' ? (
+          <div className="prepare-hint">
+            正在插件内换取飞书签名直链（必须由插件完成），这一步不下载文件；直链就绪后会自动交给本机客户端开始下载。
           </div>
-          <div className="download-metric">
-            <span className="download-metric-icon">{Icons.info}</span>
-            <span className="download-metric-label">剩余时间</span>
-            <span className="download-metric-value">{etaText}</span>
+        ) : (
+          <div className="download-metrics">
+            <div className="download-metric">
+              <span className="download-metric-icon">{Icons.download2}</span>
+              <span className="download-metric-label">下载速度</span>
+              <span className="download-metric-value">{speedText}</span>
+            </div>
+            <div className="download-metric">
+              <span className="download-metric-icon">{Icons.info}</span>
+              <span className="download-metric-label">剩余时间</span>
+              <span className="download-metric-value">{etaText}</span>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* 打包进度（ZIP 模式或导出模式不显示） */}
         {progressMode === 'download' && (isPackaging || packagingPercent > 0) && (
