@@ -47,7 +47,7 @@ export interface DownloadConfig {
   /** 同时下载的文件并发数 */
   concurrency: number
   /** 下载执行方式：browser=浏览器 / desktop=本机客户端 */
-  downloadExecution: 'browser' | 'desktop'
+  downloadExecution: 'browser' | 'desktop' | 'client'
   /** 导出 ef2 队列文件时，IDM 保存附件的基础本地路径 */
   ef2BasePath: string
   /** 公式字段（返回附件），会作为额外附件来源扫描 */

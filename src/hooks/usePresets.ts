@@ -44,7 +44,7 @@ export interface FormState {
   /** 同时下载的文件并发数（越大越快，过大会触发限流） */
   concurrency: number
   /** 下载执行方式：browser=浏览器下载 / desktop=本机客户端下载 */
-  downloadExecution: 'browser' | 'desktop'
+  downloadExecution: 'browser' | 'desktop' | 'client'
   /** 本机客户端连接地址（desktop 模式） */
   desktopHost: string
   /** 本机客户端连接端口（desktop 模式） */

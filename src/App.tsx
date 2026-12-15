@@ -17,6 +17,7 @@ import {
   pingDesktop,
   submitDesktopTask,
   appendDesktopTask,
+  submitClientSelfTask,
   getDesktopTask,
   cancelDesktopTask
 } from './utils/desktopClient'
@@ -827,6 +828,69 @@ export default function App() {
     tick()
   }
 
+  /** 客户端自主换链：把任务描述发到客户端，由客户端登录态换链并下载 */
+  const handleClientSelfDownload = async (selectedOnly: boolean) => {
+    await showToast('正在把任务发送到本机客户端...', 'info')
+    const ping = await pingDesktop(desktopCfg)
+    if (!ping.ok) {
+      await showToast(
+        `无法连接本机客户端（${ping.error || '未知错误'}）。请先启动「飞书附件下载器」。`,
+        'warning'
+      )
+      return
+    }
+    if (!desktopCfg.token) {
+      await showToast('请先在客户端设置里填入令牌', 'warning')
+      return
+    }
+    const baseId = (selection?.baseId || '').trim()
+    const tableId = (form.tableId || selection?.tableId || '').trim()
+    const viewId = (form.viewId || selection?.viewId || '').trim()
+    if (!baseId || !tableId) {
+      await showToast('未能识别当前多维表格，请在客户端里用链接方式下载', 'warning')
+      return
+    }
+
+    let recordIds: string[] = []
+    if (selectedOnly) {
+      recordIds = (await getSelectedRecordIds(form.tableId, form.viewId)) || []
+      if (recordIds.length === 0) {
+        await showToast('当前没有选中的记录', 'warning')
+        return
+      }
+    }
+
+    const name =
+      form.zipNaming === 'custom' && form.zipNameCustom.trim()
+        ? sanitizeFileName(form.zipNameCustom.trim())
+        : activeTable?.name || '附件下载'
+
+    setIsDownloading(true)
+    setDesktopPhase('preparing')
+    setDownloadLog((l) => [...l, '任务已发送到客户端，客户端正在用已登录的飞书账号换取直链...'])
+    const r = await submitClientSelfTask(desktopCfg, {
+      baseId,
+      tableId,
+      viewId,
+      fieldIds: form.attachmentFieldIds || [],
+      recordIds,
+      name,
+      mode: form.downloadMode,
+      outputDir: desktopCfg.outputDir,
+      concurrency: form.concurrency
+    })
+    if (!r.ok || !r.taskId) {
+      setIsDownloading(false)
+      await showToast(`任务传导失败：${r.error || '未知错误'}`, 'warning')
+      return
+    }
+    desktopTaskIdRef.current = r.taskId
+    setDesktopPhase('downloading')
+    setPrepareProgress({ done: 0, total: 0 })
+    setDownloadLog((l) => [...l, `客户端已接管任务（${r.count} 个文件），开始下载`])
+    pollDesktopTask(desktopCfg, r.taskId)
+  }
+
   /** 本机客户端下载流程：先探测 → 收集直链 → 下发任务 → 轮询进度 */
   const handleDesktopDownload = async (selectedOnly: boolean) => {
     // 探测客户端
@@ -1058,6 +1122,11 @@ export default function App() {
     // 本机客户端模式走独立流程
     if (form.downloadExecution === 'desktop') {
       await handleDesktopDownload(selectedOnly)
+      return
+    }
+    // 客户端自主换链：任务描述直接传导到客户端，由客户端自行换链下载（零等待）
+    if (form.downloadExecution === 'client') {
+      await handleClientSelfDownload(selectedOnly)
       return
     }
 
@@ -1894,6 +1963,26 @@ export default function App() {
                     </span>
                   </label>
                   <label
+                    className={`exec-choice${form.downloadExecution === 'client' ? ' active' : ''}`}
+                    onClick={() => updateForm('downloadExecution', 'client')}
+                  >
+                    <input
+                      type="radio"
+                      name="downloadExecution"
+                      checked={form.downloadExecution === 'client'}
+                      onChange={() => updateForm('downloadExecution', 'client')}
+                    />
+                    <span>
+                      <span className="exec-choice-title">
+                        客户端接管
+                        <span className="exec-badge">零等待</span>
+                      </span>
+                      <span className="exec-choice-desc">
+                        任务自动传导到电脑端，由客户端用已登录的飞书账号换链下载。
+                      </span>
+                    </span>
+                  </label>
+                  <label
                     className={`exec-choice${form.downloadExecution === 'desktop' ? ' active' : ''}`}
                     onClick={() => updateForm('downloadExecution', 'desktop')}
                   >
@@ -1917,7 +2006,7 @@ export default function App() {
               </div>
             </div>
 
-            {form.downloadExecution === 'desktop' && (
+            {form.downloadExecution !== 'browser' && (
               <div className="desktop-panel">
                 <div className="desktop-panel-title">
                   <span>本机客户端连接</span>

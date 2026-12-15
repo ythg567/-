@@ -103,6 +103,47 @@ export async function getDesktopTask(cfg: DesktopConfig, taskId: string): Promis
 }
 
 /** 取消任务 */
+/** 客户端自主换链：只下发任务描述，由客户端用登录态自行换链并下载 */
+export async function submitClientSelfTask(
+  cfg: DesktopConfig,
+  payload: {
+    baseId: string
+    tableId: string
+    viewId: string
+    fieldIds: string[]
+    recordIds: string[]
+    name: string
+    mode: 'zip' | 'individual'
+    outputDir: string
+    concurrency: number
+  }
+) {
+  try {
+    const resp = await fetch(`${baseUrl(cfg)}/api/desktop-task`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': cfg.token || '' },
+      body: JSON.stringify({
+        baseId: payload.baseId,
+        tableId: payload.tableId,
+        viewId: payload.viewId,
+        fieldIds: payload.fieldIds,
+        recordIds: payload.recordIds,
+        name: payload.name,
+        task_dir: payload.name,
+        mode: payload.mode,
+        zip_name: payload.mode === 'zip' ? payload.name : '',
+        output_dir: payload.outputDir,
+        concurrency: payload.concurrency
+      })
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` }
+    return { ok: true, taskId: data.taskId as string, count: (data.count as number) || 0 }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '任务传导失败' }
+  }
+}
+
 /** 向已创建的任务追加一批文件（分批流水线用） */
 export async function appendDesktopTask(
   cfg: DesktopConfig,
