@@ -10,7 +10,7 @@ import path from 'node:path'
  * 因此每次发版把 VERSION 改掉，构建产出 index-<VERSION>.js / index-<VERSION>.css，
  * 并让入口 go.html 指向这个全新 URL，必然触发 CDN 重新拉取。
  */
-const VERSION = '212'
+const VERSION = '213'
 const CDN = 'https://cdn.jsdelivr.net/gh/ythg567/-@gh-pages'
 
 /**

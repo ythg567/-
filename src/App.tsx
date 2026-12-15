@@ -312,6 +312,9 @@ export default function App() {
   const desktopTimerRef = useRef<number | null>(null)
   /** 本机客户端下载阶段：preparing=插件内换直链中 / downloading=客户端下载中 / null=非桌面模式 */
   const [desktopPhase, setDesktopPhase] = useState<'preparing' | 'downloading' | null>(null)
+  /** 本机客户端连接状态：idle=未测试 / testing=测试中 / ok=已连接 / fail=失败 */
+  const [desktopConnState, setDesktopConnState] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle')
+  const [desktopConnMsg, setDesktopConnMsg] = useState('')
   /** 本机客户端配置（从表单实时生成） */
   const desktopCfg = useMemo<DesktopConfig>(
     () => ({
@@ -1770,27 +1773,67 @@ export default function App() {
                 </button>
               </label>
               <div className="form-control">
-                <select
-                  value={form.downloadExecution}
-                  onChange={(e) => updateForm('downloadExecution', e.target.value as 'browser' | 'desktop')}
-                >
-                  <option value="browser">浏览器下载</option>
-                  <option value="desktop">本机客户端下载（推荐大文件）</option>
-                </select>
-                <div className="hint">
-                  {form.downloadExecution === 'browser'
-                    ? '大文件受浏览器内存限制，建议用本机客户端或下方 IDM 队列。'
-                    : '需先启动电脑上的「飞书附件下载器」，支持多线程、断点续传、任意大小文件。'}
+                <div className="exec-choice-group">
+                  <label
+                    className={`exec-choice${form.downloadExecution === 'browser' ? ' active' : ''}`}
+                    onClick={() => updateForm('downloadExecution', 'browser')}
+                  >
+                    <input
+                      type="radio"
+                      name="downloadExecution"
+                      checked={form.downloadExecution === 'browser'}
+                      onChange={() => updateForm('downloadExecution', 'browser')}
+                    />
+                    <span>
+                      <span className="exec-choice-title">在飞书端下载</span>
+                      <span className="exec-choice-desc">
+                        浏览器直接下载，无需安装。适合小批量；大文件会受浏览器内存限制。
+                      </span>
+                    </span>
+                  </label>
+                  <label
+                    className={`exec-choice${form.downloadExecution === 'desktop' ? ' active' : ''}`}
+                    onClick={() => updateForm('downloadExecution', 'desktop')}
+                  >
+                    <input
+                      type="radio"
+                      name="downloadExecution"
+                      checked={form.downloadExecution === 'desktop'}
+                      onChange={() => updateForm('downloadExecution', 'desktop')}
+                    />
+                    <span>
+                      <span className="exec-choice-title">
+                        在客户端下载
+                        <span className="exec-badge">推荐</span>
+                      </span>
+                      <span className="exec-choice-desc">
+                        电脑上的「飞书附件下载器」负责下载。速度快、不限文件大小、支持多级目录。
+                      </span>
+                    </span>
+                  </label>
                 </div>
               </div>
             </div>
 
             {form.downloadExecution === 'desktop' && (
-              <>
+              <div className="desktop-panel">
+                <div className="desktop-panel-title">
+                  <span>本机客户端连接</span>
+                  <span className={`conn-state ${desktopConnState}`}>
+                    <span className="conn-state-dot" />
+                    {desktopConnState === 'testing'
+                      ? '连接中…'
+                      : desktopConnState === 'ok'
+                        ? desktopConnMsg || '已连接'
+                        : desktopConnState === 'fail'
+                          ? '连接失败'
+                          : '未测试'}
+                  </span>
+                </div>
                 <div className="form-row">
-                  <label className="form-label">连接地址</label>
+                  <label className="form-label">地址与端口</label>
                   <div className="form-control">
-                    <div style={{ display: 'flex', gap: 8 }}>
+                    <div className="desktop-conn-row">
                       <input
                         type="text"
                         placeholder="127.0.0.1"
@@ -1809,17 +1852,28 @@ export default function App() {
                         type="button"
                         className="btn-secondary"
                         onClick={async () => {
+                          setDesktopConnState('testing')
+                          setDesktopConnMsg('')
                           const res = await pingDesktop(desktopCfg)
-                          await showToast(
-                            res.ok
-                              ? `已连接本机客户端 v${res.version || '?'}`
-                              : `连接失败：${res.error || '未知错误'}`,
-                            res.ok ? 'success' : 'warning'
-                          )
+                          if (res.ok) {
+                            setDesktopConnState('ok')
+                            setDesktopConnMsg(`已连接 v${res.version || '?'}`)
+                            await showToast(`已连接本机客户端 v${res.version || '?'}`, 'success')
+                          } else {
+                            setDesktopConnState('fail')
+                            setDesktopConnMsg('')
+                            await showToast(
+                              `连接失败：${res.error || '请确认客户端已启动'}`,
+                              'warning'
+                            )
+                          }
                         }}
                       >
                         测试连接
                       </button>
+                    </div>
+                    <div className="hint">
+                      端口需与客户端窗口「设置 → 服务」显示的一致（默认 11549）。
                     </div>
                   </div>
                 </div>
@@ -1828,11 +1882,13 @@ export default function App() {
                   <div className="form-control">
                     <input
                       type="text"
-                      placeholder="在本机客户端界面点「复制令牌」"
+                      placeholder="在客户端「设置 → 凭证」复制"
                       value={form.desktopToken}
                       onChange={(e) => updateForm('desktopToken', e.target.value)}
                     />
-                    <div className="hint">令牌在客户端窗口的「连接配置」里，点「复制令牌」后粘贴到这里。</div>
+                    <div className="hint">
+                      打开客户端窗口，点顶部「设置 → 凭证」，复制访问令牌粘贴到这里。
+                    </div>
                   </div>
                 </div>
                 <div className="form-row">
@@ -1847,7 +1903,7 @@ export default function App() {
                     <div className="hint">Windows 路径，如 C:\Users\你的用户名\Downloads\附件。留空使用客户端配置的输出目录。</div>
                   </div>
                 </div>
-              </>
+              </div>
             )}
 
             <div className="form-row">

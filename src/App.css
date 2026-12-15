@@ -320,6 +320,135 @@ body {
   min-width: 0;
 }
 
+/* ===== 下载方式选择卡片（浏览器下载 / 本机客户端下载）===== */
+.exec-choice-group {
+  display: flex;
+  gap: 8px;
+}
+
+.exec-choice {
+  flex: 1;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 10px;
+  border: 1px solid #dee0e3;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.exec-choice:hover {
+  border-color: #3370ff;
+  background: #f7f9ff;
+}
+
+.exec-choice.active {
+  border-color: #3370ff;
+  background: #f0f5ff;
+  box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.12);
+}
+
+.exec-choice input {
+  margin-top: 2px;
+  accent-color: #3370ff;
+  cursor: pointer;
+}
+
+.exec-choice-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2329;
+  line-height: 1.4;
+}
+
+.exec-choice-desc {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #646a73;
+  line-height: 1.5;
+}
+
+.exec-choice.active .exec-choice-title {
+  color: #3370ff;
+}
+
+.exec-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #fff3e8;
+  color: #d8590c;
+  font-size: 10px;
+  font-weight: 500;
+  vertical-align: 1px;
+}
+
+/* ===== 本机客户端连接面板 ===== */
+.desktop-panel {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #dbe7ff;
+  border-radius: 8px;
+  background: #f7f9ff;
+}
+
+.desktop-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1f2329;
+}
+
+.desktop-conn-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.desktop-conn-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.desktop-conn-row .btn-secondary {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.conn-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.conn-state.ok {
+  color: #18a058;
+}
+
+.conn-state.fail {
+  color: #d03050;
+}
+
+.conn-state.idle {
+  color: #8a94a6;
+}
+
+.conn-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .form-control.inline {
   display: flex;
   align-items: center;
