@@ -35,8 +35,8 @@ export interface DownloadConfig {
   emptyFieldHandling: 'ignore' | 'keep'
   /** 同时下载的文件并发数 */
   concurrency: number
-  /** 下载执行方式，当前仅支持浏览器直接下载 */
-  downloadExecution: 'browser'
+  /** 下载执行方式：browser=浏览器 / desktop=本机客户端 */
+  downloadExecution: 'browser' | 'desktop'
   /** 导出 ef2 队列文件时，IDM 保存附件的基础本地路径 */
   ef2BasePath: string
   /** 公式字段（返回附件），会作为额外附件来源扫描 */
@@ -833,6 +833,109 @@ export class AttachmentDownloader {
         recordId: c.recordId,
         folderPath: ef2FolderPathMap.get(c.recordId) || ''
       }))
+  }
+
+  /**
+   * 供本机客户端模式调用：按成功的记录 ID 写回标记字段。
+   * desktop 模式附件字节不进浏览器，故用记录 ID 直接标记。
+   */
+  async markRecordsByIds(recordIds: string[]) {
+    if (!this.config.markAfterDownload || !this.config.markFieldId || recordIds.length === 0) return
+    const field = { id: this.config.markFieldId }
+    const value = this.config.markValue ?? true
+    this.emit({ type: 'info', message: `正在标记 ${recordIds.length} 条记录...` })
+    for (const recordId of Array.from(new Set(recordIds))) {
+      try {
+        await this.apis.setCellValue?.(this.config.tableId, field.id, recordId, value)
+      } catch {
+        /* 单条失败不影响整体 */
+      }
+    }
+  }
+
+  /**
+   * 收集「本机客户端」下载任务：直链 + 相对目录层级 + 去重后的文件名。
+   * 与 ef2 区别：folder 为相对路径（客户端自己管理输出根目录），且做同目录去重。
+   */
+  async collectDesktopItems(
+    selectedRecordIds?: string[]
+  ): Promise<{ index: number; name: string; url: string; folder: string; size: number; recordId: string }[]> {
+    this.cellList = []
+    const cacheKey = JSON.stringify(selectedRecordIds ?? [])
+    let records: any[]
+    if (this.recordsCache && this.recordsCache.key === cacheKey) {
+      records = this.recordsCache.records
+    } else {
+      records = await this.apis.fetchRecords(this.config.tableId, this.config.viewId, selectedRecordIds)
+      this.recordsCache = { key: cacheKey, records }
+    }
+    if (this.isCancelled()) return []
+
+    this.buildCells(records)
+    if (this.cellList.length === 0) return []
+    await this.applyFileNames()
+
+    // 每条记录的相对目录（不含 ef2BasePath）
+    const folderMap = new Map<string, string>()
+    if (this.config.folderClassification && this.config.folderLevels.length > 0) {
+      const recordIds = Array.from(new Set(this.cellList.map((c) => c.recordId)))
+      await Promise.all(
+        recordIds.map(async (recordId) => {
+          const parts: string[] = []
+          for (const level of this.config.folderLevels) {
+            if (!level.fieldId) continue
+            const raw = await this.apis.getCellString(this.config.tableId, level.fieldId, recordId)
+            const folder = getFolderName(raw)
+            if (folder) parts.push(folder)
+          }
+          folderMap.set(recordId, parts.join('\\'))
+        })
+      )
+    }
+
+    const totalBytes = this.cellList.reduce((sum, c) => sum + (c.size || 0), 0)
+    this.emit({ type: 'pending', total: this.cellList.length, totalBytes })
+    this.emit({ type: 'info', message: `正在获取 ${this.cellList.length} 个附件的下载直链...` })
+
+    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 15))
+    await mapWithConcurrency(this.cellList, limit, async (cell) => {
+      if (this.isCancelled()) {
+        this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
+        return
+      }
+      try {
+        await this.resolveUrl(cell)
+        this.emitFileProgress(cell.order, cell.displayName, cell.size, cell.size, 'success')
+      } catch (err: any) {
+        cell.fileUrl = undefined
+        this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'failed', err?.message || '获取链接失败')
+        this.emit({ type: 'error', index: cell.order, message: err?.message || '获取链接失败' })
+      }
+    })
+
+    // 同目录文件名去重
+    const usedByFolder = new Map<string, Set<string>>()
+    const result: { index: number; name: string; url: string; folder: string; size: number; recordId: string }[] = []
+    for (const cell of this.cellList) {
+      if (!cell.fileUrl) continue
+      const folder = folderMap.get(cell.recordId) || ''
+      let name = cell.displayName || 'attachment'
+      const set = usedByFolder.get(folder) || new Set<string>()
+      if (set.has(name)) {
+        const dot = name.lastIndexOf('.')
+        const stem = dot > 0 ? name.slice(0, dot) : name
+        const ext = dot > 0 ? name.slice(dot) : ''
+        let i = 1
+        while (set.has(`${stem}-${i}${ext}`)) i++
+        name = `${stem}-${i}${ext}`
+      }
+      set.add(name)
+      usedByFolder.set(folder, set)
+      result.push({ index: cell.order, name, url: cell.fileUrl, folder, size: cell.size || 0, recordId: cell.recordId })
+    }
+
+    this.emit({ type: 'finished' })
+    return result
   }
 
   /**

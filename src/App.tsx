@@ -12,6 +12,13 @@ import { usePresets, FormState, defaultForm } from './hooks/usePresets'
 import { AttachmentDownloader, DownloadConfig } from './utils/download'
 import { sanitizeFileName } from './utils/fileName'
 import { saveAs } from 'file-saver'
+import {
+  DesktopConfig,
+  pingDesktop,
+  submitDesktopTask,
+  getDesktopTask,
+  cancelDesktopTask
+} from './utils/desktopClient'
 
 // Inline SVG icons (no extra dependency)
 const Icons = {
@@ -294,8 +301,25 @@ export default function App() {
   const activeDownloaderRef = useRef<AttachmentDownloader | null>(null)
   /** 保留最近一次下载器实例（finished 后仍在），供失败项单独重试复用缓存 */
   const retryDownloaderRef = useRef<AttachmentDownloader | null>(null)
+  /** 本机客户端模式下用于下载完成后写回标记字段的下载器实例 */
+  const downloaderRefForMark = useRef<AttachmentDownloader | null>(null)
+  /** 本机客户端模式：文件序号 -> 记录 ID 映射，供完成后按成功文件写标记 */
+  const desktopIndexToRecordRef = useRef<Map<number, string>>(new Map())
   /** 用户是否点击了取消 */
   const cancelledRef = useRef(false)
+  /** 本机客户端当前任务 id 与轮询定时器 */
+  const desktopTaskIdRef = useRef<string | null>(null)
+  const desktopTimerRef = useRef<number | null>(null)
+  /** 本机客户端配置（从表单实时生成） */
+  const desktopCfg = useMemo<DesktopConfig>(
+    () => ({
+      host: form.desktopHost || '127.0.0.1',
+      port: form.desktopPort || 11549,
+      token: form.desktopToken || '',
+      outputDir: form.desktopOutputDir || ''
+    }),
+    [form.desktopHost, form.desktopPort, form.desktopToken, form.desktopOutputDir]
+  )
 
   // ef2 导出「确认预览」弹窗相关状态
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -703,10 +727,228 @@ export default function App() {
     return null
   }
 
+  /** 轮询本机客户端任务进度，映射到插件进度弹窗 */
+  const pollDesktopTask = (cfg: DesktopConfig, taskId: string) => {
+    if (desktopTimerRef.current) window.clearInterval(desktopTimerRef.current)
+    let lastLog = ''
+    const tick = async () => {
+      const res = await getDesktopTask(cfg, taskId)
+      if (!res.ok || !res.task) {
+        setDownloadLog((l) => [...l, `查询任务失败：${res.error || '未知错误'}`])
+        return
+      }
+      const t = res.task
+      // 文件进度映射
+      const items = new Map<number, any>()
+      t.items.forEach((it) => {
+        const size = it.size || 0
+        const loaded = it.loaded || 0
+        const status = (it.status === 'success'
+          ? 'success'
+          : it.status === 'failed'
+            ? 'failed'
+            : it.status === 'downloading'
+              ? 'downloading'
+              : it.status === 'cancelled'
+                ? 'cancelled'
+                : 'pending') as any
+        items.set(it.index, {
+          index: it.index,
+          name: it.name,
+          size,
+          loaded,
+          status,
+          message: it.message || ''
+        })
+      })
+      setFileItems(items)
+      setTotalBytes(t.bytesTotal || 0)
+      const failed = t.items.filter((i) => i.status === 'failed').length
+      setTotalFiles(t.items.length || 0)
+
+      if (t.message && t.message !== lastLog) {
+        lastLog = t.message
+        setDownloadLog((l) => [...l, t.message])
+      }
+
+      if (t.status === 'running' || t.status === 'pending') {
+        setIsDownloading(true)
+        return
+      }
+      // 结束
+      if (desktopTimerRef.current) {
+        window.clearInterval(desktopTimerRef.current)
+        desktopTimerRef.current = null
+      }
+      setIsDownloading(false)
+      setIsPackaging(false)
+      desktopTaskIdRef.current = null
+      const statusText: Record<string, string> = {
+        done: '全部下载完成（本机客户端）',
+        partial: `下载完成，${failed} 个失败（本机客户端）`,
+        failed: '下载失败（本机客户端）',
+        cancelled: '已取消（本机客户端）'
+      }
+      setDownloadLog((l) => [...l, statusText[t.status] || `任务结束：${t.status}`])
+      if (t.status === 'done') {
+        await showToast('本机客户端已完成全部下载', 'success')
+      }
+      // 下载成功后按成功文件的序号写回标记
+      if ((t.status === 'done' || t.status === 'partial') && form.markAfterDownload && form.markFieldId) {
+        try {
+          const successIds = t.items
+            .filter((i) => i.status === 'success')
+            .map((i) => desktopIndexToRecordRef.current.get(i.index))
+            .filter((id): id is string => !!id)
+          await downloaderRefForMark.current?.markRecordsByIds(successIds)
+        } catch {
+          // 标记失败不影响主流程提示
+        }
+      }
+    }
+    desktopTimerRef.current = window.setInterval(tick, 600)
+    tick()
+  }
+
+  /** 本机客户端下载流程：先探测 → 收集直链 → 下发任务 → 轮询进度 */
+  const handleDesktopDownload = async (selectedOnly: boolean) => {
+    // 探测客户端
+    await showToast('正在连接本机客户端...', 'info')
+    const ping = await pingDesktop(desktopCfg)
+    if (!ping.ok) {
+      await showToast(
+        `无法连接本机客户端（${ping.error || '未知错误'}）。请先启动「飞书附件下载器」，并确认地址/端口/令牌一致。`,
+        'warning'
+      )
+      return
+    }
+    if (!desktopCfg.token) {
+      await showToast('请先在「高级配置」中填入本机客户端令牌（客户端界面可复制）', 'warning')
+      return
+    }
+
+    let selectedRecordIds: string[] | undefined
+    if (selectedOnly) {
+      selectedRecordIds = await getSelectedRecordIds(form.tableId, form.viewId)
+      if (!selectedRecordIds || selectedRecordIds.length === 0) {
+        await showToast('当前没有选中的记录', 'warning')
+        return
+      }
+    }
+
+    setFileItems(new Map())
+    setTotalFiles(0)
+    setTotalBytes(0)
+    setStartTime(Date.now())
+    setPackagingPercent(0)
+    setIsPackaging(false)
+    setDetailTab('all')
+    setDownloadLog([])
+    setIsDownloading(true)
+    setProgressOpen(true)
+    setProgressMode('download')
+
+    const cfgLocal: DownloadConfig = {
+      tableId: form.tableId,
+      viewId: form.viewId,
+      attachmentFieldIds: form.attachmentFieldIds,
+      fileNameType: form.fileNameType,
+      fileNameFieldIds: form.fileNameFieldIds,
+      fileNameOrderIds: form.fileNameOrderIds,
+      nameDelimiter: form.nameDelimiter,
+      downloadMode: form.downloadMode,
+      folderClassification: form.folderClassification,
+      folderLevels: form.folderLevels,
+      recordContent: false,
+      exportFormat: form.exportFormat,
+      exportFieldIds: form.exportFieldIds,
+      showFieldName: form.showFieldName,
+      keepBlankLine: form.keepBlankLine,
+      ignoreEmptyField: form.ignoreEmptyField,
+      emptyFieldHandling: form.emptyFieldHandling,
+      concurrency: form.concurrency,
+      downloadExecution: 'desktop',
+      ef2BasePath: '',
+      formulaFieldId: form.formulaFieldId,
+      markAfterDownload: false,
+      onlyUnmarked: form.onlyUnmarked,
+      markFieldId: form.markFieldId
+    }
+    const downloader = new AttachmentDownloader(
+      cfgLocal,
+      { fetchRecords, getCellString, getAttachmentUrl, getCellValue, setCellValue },
+      form.zipNaming === 'custom' && form.zipNameCustom.trim()
+        ? sanitizeFileName(form.zipNameCustom.trim())
+        : activeTable?.name || '附件下载',
+      fieldMap
+    )
+    downloaderRefForMark.current = downloader
+    downloader.on((event) => {
+      if (event.type === 'pending') {
+        setTotalFiles(event.total)
+        setTotalBytes(event.totalBytes)
+      } else if (event.type === 'info') {
+        setDownloadLog((l) => [...l, event.message])
+      } else if (event.type === 'warn') {
+        setDownloadLog((l) => [...l, `警告：${event.message}`])
+      } else if (event.type === 'error') {
+        setDownloadLog((l) => [...l, `失败 #${event.index}：${event.message}`])
+      } else if (event.type === 'fileProgress') {
+        setFileItems((prev) => {
+          const next = new Map(prev)
+          next.set(event.item.index, event.item)
+          return next
+        })
+      }
+    })
+
+    try {
+      const items = await downloader.collectDesktopItems(selectedRecordIds)
+      desktopIndexToRecordRef.current = new Map(items.map((i) => [i.index, i.recordId]))
+      const okItems = items.filter((i) => i.url)
+      if (okItems.length === 0) {
+        setIsDownloading(false)
+        await showToast('没有可下载的附件直链', 'warning')
+        return
+      }
+      setDownloadLog((l) => [...l, `已获取 ${okItems.length} 条直链，正在下发到本机客户端...`])
+      const zipName =
+        form.zipNaming === 'custom' && form.zipNameCustom.trim()
+          ? sanitizeFileName(form.zipNameCustom.trim())
+          : activeTable?.name || '附件下载'
+      const submit = await submitDesktopTask(desktopCfg, {
+        name: zipName,
+        task_dir: zipName,
+        mode: form.downloadMode,
+        zip_name: form.downloadMode === 'zip' ? zipName : '',
+        output_dir: desktopCfg.outputDir,
+        concurrency: form.concurrency,
+        items: okItems
+      })
+      if (!submit.ok || !submit.taskId) {
+        setIsDownloading(false)
+        await showToast(`下发任务失败：${submit.error || '未知错误'}`, 'warning')
+        return
+      }
+      desktopTaskIdRef.current = submit.taskId
+      pollDesktopTask(desktopCfg, submit.taskId)
+    } catch (err: any) {
+      setIsDownloading(false)
+      setDownloadLog((l) => [...l, `准备任务失败：${err?.message || '未知错误'}`])
+      await showToast(`准备任务失败：${err?.message || '未知错误'}`, 'warning')
+    }
+  }
+
   const handleDownload = async (selectedOnly: boolean) => {
     const err = validate()
     if (err) {
       await showToast(err, 'warning')
+      return
+    }
+
+    // 本机客户端模式走独立流程
+    if (form.downloadExecution === 'desktop') {
+      await handleDesktopDownload(selectedOnly)
       return
     }
 
@@ -1027,6 +1269,17 @@ export default function App() {
   const handleCancel = () => {
     cancelledRef.current = true
     activeDownloaderRef.current?.cancel()
+    // 本机客户端模式：通知客户端取消任务并停止轮询
+    if (desktopTaskIdRef.current) {
+      cancelDesktopTask(desktopCfg, desktopTaskIdRef.current)
+      if (desktopTimerRef.current) {
+        window.clearInterval(desktopTimerRef.current)
+        desktopTimerRef.current = null
+      }
+      desktopTaskIdRef.current = null
+      setIsDownloading(false)
+      setDownloadLog((l) => [...l, '已向本机客户端发送取消指令'])
+    }
     showToast('正在取消，请稍候...', 'info')
   }
 
@@ -1512,12 +1765,85 @@ export default function App() {
                 </button>
               </label>
               <div className="form-control">
-                <select value="browser" disabled>
+                <select
+                  value={form.downloadExecution}
+                  onChange={(e) => updateForm('downloadExecution', e.target.value as 'browser' | 'desktop')}
+                >
                   <option value="browser">浏览器下载</option>
+                  <option value="desktop">本机客户端下载（推荐大文件）</option>
                 </select>
-                <div className="hint">如需 IDM 多线程加速，请使用下方「导出 IDM 队列文件（.ef2）」</div>
+                <div className="hint">
+                  {form.downloadExecution === 'browser'
+                    ? '大文件受浏览器内存限制，建议用本机客户端或下方 IDM 队列。'
+                    : '需先启动电脑上的「飞书附件下载器」，支持多线程、断点续传、任意大小文件。'}
+                </div>
               </div>
             </div>
+
+            {form.downloadExecution === 'desktop' && (
+              <>
+                <div className="form-row">
+                  <label className="form-label">连接地址</label>
+                  <div className="form-control">
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        type="text"
+                        placeholder="127.0.0.1"
+                        value={form.desktopHost}
+                        onChange={(e) => updateForm('desktopHost', e.target.value)}
+                        style={{ flex: 2 }}
+                      />
+                      <input
+                        type="number"
+                        placeholder="11549"
+                        value={form.desktopPort}
+                        onChange={(e) => updateForm('desktopPort', Number(e.target.value))}
+                        style={{ flex: 1 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={async () => {
+                          const res = await pingDesktop(desktopCfg)
+                          await showToast(
+                            res.ok
+                              ? `已连接本机客户端 v${res.version || '?'}`
+                              : `连接失败：${res.error || '未知错误'}`,
+                            res.ok ? 'success' : 'warning'
+                          )
+                        }}
+                      >
+                        测试连接
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="form-row">
+                  <label className="form-label">客户端令牌</label>
+                  <div className="form-control">
+                    <input
+                      type="text"
+                      placeholder="在本机客户端界面点「复制令牌」"
+                      value={form.desktopToken}
+                      onChange={(e) => updateForm('desktopToken', e.target.value)}
+                    />
+                    <div className="hint">令牌在客户端窗口的「连接配置」里，点「复制令牌」后粘贴到这里。</div>
+                  </div>
+                </div>
+                <div className="form-row">
+                  <label className="form-label">保存目录（可选）</label>
+                  <div className="form-control">
+                    <input
+                      type="text"
+                      placeholder="留空则用客户端默认目录"
+                      value={form.desktopOutputDir}
+                      onChange={(e) => updateForm('desktopOutputDir', e.target.value)}
+                    />
+                    <div className="hint">Windows 路径，如 C:\Users\你的用户名\Downloads\附件。留空使用客户端配置的输出目录。</div>
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="form-row">
               <label className="form-label">输出方式</label>
@@ -1686,7 +2012,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.0.26
+            当前版本 2.1.0
           </div>
         </div>
       )}

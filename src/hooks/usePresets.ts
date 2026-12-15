@@ -43,8 +43,16 @@ export interface FormState {
   markFieldId: string
   /** 同时下载的文件并发数（越大越快，过大会触发限流） */
   concurrency: number
-  /** 下载执行方式，当前仅支持浏览器直接下载 */
-  downloadExecution: 'browser'
+  /** 下载执行方式：browser=浏览器下载 / desktop=本机客户端下载 */
+  downloadExecution: 'browser' | 'desktop'
+  /** 本机客户端连接地址（desktop 模式） */
+  desktopHost: string
+  /** 本机客户端连接端口（desktop 模式） */
+  desktopPort: number
+  /** 本机客户端令牌（desktop 模式，从客户端 GUI 复制） */
+  desktopToken: string
+  /** 本机客户端保存文件的根目录（留空则用客户端配置的默认目录） */
+  desktopOutputDir: string
 }
 
 export interface Preset {
@@ -84,7 +92,11 @@ export const defaultForm: FormState = {
   ignoreEmptyField: false,
   emptyFieldHandling: 'ignore',
   concurrency: 10,
-  downloadExecution: 'browser'
+  downloadExecution: 'browser',
+  desktopHost: '127.0.0.1',
+  desktopPort: 11549,
+  desktopToken: '',
+  desktopOutputDir: ''
 }
 
 function generateId() {
