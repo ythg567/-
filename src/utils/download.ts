@@ -874,6 +874,10 @@ export class AttachmentDownloader {
     this.buildCells(records)
     if (this.cellList.length === 0) return []
     await this.applyFileNames()
+    // 关键修复：buildCells 中 order 恒为 0，这里分配唯一序号，
+    // 使准备阶段的进度气泡和最终的 index 一一对应、不互相覆盖。
+    let cellOrder = 1
+    for (const c of this.cellList) c.order = cellOrder++
 
     // 每条记录的相对目录（不含 ef2BasePath）
     const folderMap = new Map<string, string>()
