@@ -16,16 +16,16 @@ import {
   DesktopConfig,
   pingDesktop,
   submitDesktopTask,
+  appendDesktopTask,
   getDesktopTask,
   cancelDesktopTask
 } from './utils/desktopClient'
 
-/** 本机客户端安装包下载地址（gh-pages 静态托管，供他人下载安装） */
-const DESKTOP_CLIENT_DOWNLOAD_URL =
-  'https://ythg567.github.io/-/downloads/FeishuDownloader.exe'
-/** 备用下载通道（GitHub Release，国内偶尔比 Pages 稳） */
+/** 本机客户端安装包下载页（独立页面，飞书 webview 无法直接下载 exe，故跳转到页面再点） */
+const DESKTOP_CLIENT_DOWNLOAD_URL = 'https://ythg567.github.io/-/download.html'
+/** 备用直链（浏览器打开） */
 const DESKTOP_CLIENT_DOWNLOAD_ALT =
-  'https://github.com/ythg567/-/releases/download/v1.4.0/FeishuDownloader.exe'
+  'https://ythg567.github.io/-/downloads/FeishuDownloader.exe'
 
 // Inline SVG icons (no extra dependency)
 const Icons = {
@@ -853,6 +853,15 @@ export default function App() {
       }
     }
 
+    // 客户端是否支持分批追加（v1.5.0+）。旧客户端没有 append 接口，
+    // 需退回「一次性收集全部直链再下发」，保证正在使用旧版本的用户不受影响。
+    const clientVer = String(ping.version || '0')
+    const verParts = clientVer.split('.').map((x) => parseInt(x, 10) || 0)
+    const supportsAppend = verParts[0] > 1 || (verParts[0] === 1 && verParts[1] >= 5)
+    if (!supportsAppend) {
+      setDownloadLog((l) => [...l, `检测到客户端 v${clientVer} 不支持分批下载，将一次性准备全部直链（建议升级到 v1.5.0 可更快启动下载）`])
+    }
+
     setFileItems(new Map())
     setTotalFiles(0)
     setTotalBytes(0)
@@ -939,36 +948,97 @@ export default function App() {
     })
 
     try {
-      const items = await downloader.collectDesktopItems(selectedRecordIds)
-      desktopIndexToRecordRef.current = new Map(items.map((i) => [i.index, i.recordId]))
-      const okItems = items.filter((i) => i.url)
-      if (okItems.length === 0) {
-        setIsDownloading(false)
-        await showToast('没有可下载的附件直链', 'warning')
-        return
-      }
-      setDownloadLog((l) => [...l, `已获取 ${okItems.length} 条直链，正在下发到本机客户端...`])
       const zipName =
         form.zipNaming === 'custom' && form.zipNameCustom.trim()
           ? sanitizeFileName(form.zipNameCustom.trim())
           : activeTable?.name || '附件下载'
-      const submit = await submitDesktopTask(desktopCfg, {
-        name: zipName,
-        task_dir: zipName,
-        mode: form.downloadMode,
-        zip_name: form.downloadMode === 'zip' ? zipName : '',
-        output_dir: desktopCfg.outputDir,
-        concurrency: form.concurrency,
-        items: okItems
-      })
-      if (!submit.ok || !submit.taskId) {
-        setIsDownloading(false)
-        await showToast(`下发任务失败：${submit.error || '未知错误'}`, 'warning')
+
+      // ===== 旧客户端降级：一次性收集全部直链再下发 =====
+      if (!supportsAppend) {
+        const items = await downloader.collectDesktopItems(selectedRecordIds)
+        const okItems = items.filter((i) => i.url)
+        if (okItems.length === 0) {
+          setIsDownloading(false)
+          await showToast('没有可下载的附件直链', 'warning')
+          return
+        }
+        desktopIndexToRecordRef.current = new Map(items.map((i) => [i.index, i.recordId]))
+        const submit = await submitDesktopTask(desktopCfg, {
+          name: zipName,
+          task_dir: zipName,
+          mode: form.downloadMode,
+          zip_name: form.downloadMode === 'zip' ? zipName : '',
+          output_dir: desktopCfg.outputDir,
+          concurrency: form.concurrency,
+          items: okItems
+        })
+        if (!submit.ok || !submit.taskId) {
+          setIsDownloading(false)
+          await showToast(`下发任务失败：${submit.error || '未知错误'}`, 'warning')
+          return
+        }
+        desktopTaskIdRef.current = submit.taskId
+        setDesktopPhase('downloading')
+        pollDesktopTask(desktopCfg, submit.taskId)
+        setDownloadLog((l) => [...l, `已获取 ${okItems.length} 条直链，正在下发到本机客户端...`])
         return
       }
-      desktopTaskIdRef.current = submit.taskId
-      setDesktopPhase('downloading')
-      pollDesktopTask(desktopCfg, submit.taskId)
+
+      // ===== 分批流水线 =====
+      // 每换好一批直链就立刻下发给客户端，客户端边下载边等下一批，
+      // 不必等几千个直链全部就绪才开始下载。
+      const BATCH_SIZE = 150
+      let taskId: string | null = null
+      let dispatched = 0
+      let totalFiles = 0
+      // 客户端按「下发先后」重新编号（追加时 base=已有数量），因此这里的映射
+      // 必须用下发序号而非 cell.order，否则写回标记会错位。
+      const indexToRecord = new Map<number, string>()
+
+      await downloader.collectDesktopItemsInBatches(
+        BATCH_SIZE,
+        async (batch, _doneCount, total) => {
+          totalFiles = total
+          for (const b of batch) {
+            dispatched += 1
+            indexToRecord.set(dispatched, b.recordId)
+          }
+          if (!taskId) {
+            const submit = await submitDesktopTask(desktopCfg, {
+              name: zipName,
+              task_dir: zipName,
+              mode: form.downloadMode,
+              zip_name: form.downloadMode === 'zip' ? zipName : '',
+              output_dir: desktopCfg.outputDir,
+              concurrency: form.concurrency,
+              items: batch,
+              final: false
+            } as any)
+            if (!submit.ok || !submit.taskId) {
+              throw new Error(submit.error || '下发任务失败')
+            }
+            taskId = submit.taskId
+            desktopTaskIdRef.current = taskId
+            setDesktopPhase('downloading')
+            pollDesktopTask(desktopCfg, taskId)
+            setDownloadLog((l) => [...l, `已下发第 1 批 ${batch.length} 个文件到本机客户端，客户端开始下载...`])
+          } else {
+            const r = await appendDesktopTask(desktopCfg, taskId, batch, false)
+            setDownloadLog((l) => [...l, `已追加至 ${dispatched}/${total} 个文件（${r.added} 个），客户端继续下载...`])
+          }
+        },
+        selectedRecordIds
+      )
+
+      if (!taskId) {
+        setIsDownloading(false)
+        await showToast('没有可下载的附件直链', 'warning')
+        return
+      }
+      // 标记所有批次已下发，客户端完成剩余文件后即结束任务
+      await appendDesktopTask(desktopCfg, taskId, [], true)
+      desktopIndexToRecordRef.current = indexToRecord
+      setDownloadLog((l) => [...l, `全部 ${dispatched} 个文件已下发给本机客户端（共 ${totalFiles} 个附件）`])
     } catch (err: any) {
       setIsDownloading(false)
       setDownloadLog((l) => [...l, `准备任务失败：${err?.message || '未知错误'}`])
@@ -1936,17 +2006,16 @@ export default function App() {
                     <a
                       className="dp-install-btn"
                       href={DESKTOP_CLIENT_DOWNLOAD_URL}
-                      download="FeishuDownloader.exe"
                       target="_blank"
                       rel="noreferrer"
                       onClick={(e) => {
-                        // 飞书侧边栏可能拦截 exe 直下，改为复制链接并新开窗口
+                        // 飞书侧边栏无法直接下载 exe，改为复制下载页链接并新开
                         e.preventDefault()
                         try {
                           navigator.clipboard?.writeText(DESKTOP_CLIENT_DOWNLOAD_URL)
                         } catch {}
                         showToast(
-                          '下载链接已复制。若未自动下载，请粘贴到浏览器地址栏打开。',
+                          '已复制下载页链接并打开新窗口，在新页面点「下载 Windows 客户端」即可。',
                           'info'
                         )
                         window.open(DESKTOP_CLIENT_DOWNLOAD_URL, '_blank')
@@ -1959,9 +2028,9 @@ export default function App() {
                       href={DESKTOP_CLIENT_DOWNLOAD_ALT}
                       target="_blank"
                       rel="noreferrer"
-                      title="备用下载通道（GitHub Release）"
+                      title="直接下载 exe（备用）"
                     >
-                      备用通道
+                      直链下载
                     </a>
                   </div>
                 </div>

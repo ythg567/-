@@ -103,6 +103,26 @@ export async function getDesktopTask(cfg: DesktopConfig, taskId: string): Promis
 }
 
 /** 取消任务 */
+/** 向已创建的任务追加一批文件（分批流水线用） */
+export async function appendDesktopTask(
+  cfg: DesktopConfig,
+  taskId: string,
+  items: { index: number; name: string; url: string; folder: string; size: number }[],
+  final: boolean
+) {
+  const res = await fetch(`${baseUrl(cfg)}/api/tasks/${taskId}/append`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Local-Token': cfg.token || ''
+    },
+    body: JSON.stringify({ items, final })
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `追加批次失败（HTTP ${res.status}）`)
+  return data as { ok: boolean; added: number; total: number; finalized: boolean }
+}
+
 export async function cancelDesktopTask(cfg: DesktopConfig, taskId: string): Promise<boolean> {
   try {
     const resp = await fetch(`${baseUrl(cfg)}/api/tasks/${encodeURIComponent(taskId)}/cancel`, {

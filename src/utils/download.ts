@@ -490,7 +490,7 @@ export class AttachmentDownloader {
         cell.fieldId,
         cell.recordId
       ),
-      20000,
+      60000,
       '获取下载链接'
     )
     if (!url) throw new Error('无法获取附件下载链接')
@@ -926,14 +926,15 @@ export class AttachmentDownloader {
 
     // 换直链是逐条 JSBridge 调用，文件多时是主要耗时点；
     // 并发过低会导致几千个文件等很久。这里提高上限（受飞书侧稳定性约束，取 30）。
-    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 30))
+    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 12))
     await mapWithConcurrency(this.cellList, limit, async (cell) => {
       if (this.isCancelled()) {
         this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
         return
       }
       try {
-        await this.resolveUrl(cell)
+        // 换链加重试：飞书侧偶发失败/超时很常见，重试一次大多能成功
+        await withRetry(() => this.resolveUrl(cell), 2, 600)
         // 桌面模式：这里只是拿到直链，字节并未下载到浏览器。
         // 用 pending + 0 字节，避免进度条/速度/剩余时间显示假的"下载完成"。
         this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'pending', '直链已获取，等待本机客户端下载')
@@ -967,6 +968,117 @@ export class AttachmentDownloader {
 
     this.emit({ type: 'finished' })
     return result
+  }
+
+  /**
+   * 分批换取直链并回调每批结果（分批流水线）。
+   *
+   * 背景：几千个附件时，逐条 JSBridge 换直链可能要很久；若等全部换完再下发，
+   * 客户端就得干等半天。这里把附件按批切分，每批换完立刻回调给调用方下发，
+   * 客户端边下载边等下一批，整体耗时大幅缩短。
+   *
+   * @param batchSize 每批附件数
+   * @param onBatch 每批回调：(batch, doneCount, totalCount) => void | Promise<void>
+   * @param selectedRecordIds 仅下载选中的记录
+   */
+  async collectDesktopItemsInBatches(
+    batchSize: number,
+    onBatch: (batch: { index: number; name: string; url: string; folder: string; size: number; recordId: string }[],
+                done: number, total: number) => Promise<void> | void,
+    selectedRecordIds?: string[]
+  ): Promise<{ index: number; name: string; url: string; folder: string; size: number; recordId: string }[]> {
+    this.cellList = []
+    const cacheKey = JSON.stringify(selectedRecordIds ?? [])
+    let records: any[]
+    if (this.recordsCache && this.recordsCache.key === cacheKey) {
+      records = this.recordsCache.records
+    } else {
+      records = await this.apis.fetchRecords(this.config.tableId, this.config.viewId, selectedRecordIds)
+      this.recordsCache = { key: cacheKey, records }
+    }
+    if (this.isCancelled()) return []
+
+    this.buildCells(records)
+    if (this.cellList.length === 0) return []
+    await this.applyFileNames()
+    let cellOrder = 1
+    for (const c of this.cellList) c.order = cellOrder++
+
+    // 每条记录的相对目录
+    const folderMap = new Map<string, string>()
+    if (this.config.folderClassification && this.config.folderLevels.length > 0) {
+      const recordIds = Array.from(new Set(this.cellList.map((c) => c.recordId)))
+      await Promise.all(
+        recordIds.map(async (recordId) => {
+          const parts: string[] = []
+          for (const level of this.config.folderLevels) {
+            if (!level.fieldId) continue
+            const raw = await this.apis.getCellString(this.config.tableId, level.fieldId, recordId)
+            const folder = getFolderName(raw)
+            if (folder) parts.push(folder)
+          }
+          folderMap.set(recordId, parts.join('\\'))
+        })
+      )
+    }
+
+    const total = this.cellList.length
+    const totalBytes = this.cellList.reduce((sum, c) => sum + (c.size || 0), 0)
+    this.emit({ type: 'pending', total, totalBytes })
+    this.emit({
+      type: 'info',
+      message: `准备阶段：共 ${total} 个附件，正在分批换取飞书直链（每批 ${batchSize} 个，换好一批即开始下载）...`
+    })
+
+    // 同目录文件名去重（跨批次保持唯一）
+    const usedByFolder = new Map<string, Set<string>>()
+    const all: { index: number; name: string; url: string; folder: string; size: number; recordId: string }[] = []
+
+    const size = Math.max(1, batchSize)
+    for (let start = 0; start < total; start += size) {
+      if (this.isCancelled()) break
+      const slice = this.cellList.slice(start, start + size)
+      const limit = Math.max(1, Math.min(this.config.concurrency || 10, 12))
+      await mapWithConcurrency(slice, limit, async (cell) => {
+        if (this.isCancelled()) {
+          this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
+          return
+        }
+        try {
+          await withRetry(() => this.resolveUrl(cell), 2, 600)
+          this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'pending', '直链已获取')
+        } catch (err: any) {
+          cell.fileUrl = undefined
+          this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'failed', err?.message || '获取链接失败')
+        }
+      })
+
+      const batch: typeof all = []
+      for (const cell of slice) {
+        if (!cell.fileUrl) continue
+        const folder = folderMap.get(cell.recordId) || ''
+        let name = cell.displayName || 'attachment'
+        const set = usedByFolder.get(folder) || new Set<string>()
+        if (set.has(name)) {
+          const dot = name.lastIndexOf('.')
+          const stem = dot > 0 ? name.slice(0, dot) : name
+          const ext = dot > 0 ? name.slice(dot) : ''
+          let i = 1
+          while (set.has(`${stem}-${i}${ext}`)) i++
+          name = `${stem}-${i}${ext}`
+        }
+        set.add(name)
+        usedByFolder.set(folder, set)
+        batch.push({ index: cell.order, name, url: cell.fileUrl, folder, size: cell.size || 0, recordId: cell.recordId })
+      }
+      all.push(...batch)
+      if (batch.length > 0) {
+        await onBatch(batch, all.length, total)
+      }
+    }
+
+    this.emit({ type: 'finished' })
+    return all
   }
 
   /**
