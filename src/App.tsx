@@ -987,7 +987,9 @@ export default function App() {
       // ===== 分批流水线 =====
       // 每换好一批直链就立刻下发给客户端，客户端边下载边等下一批，
       // 不必等几千个直链全部就绪才开始下载。
-      const BATCH_SIZE = 150
+      // 首批尽量小：让客户端在十几秒内就能开工下载，
+      // 避免「等全部直链换完才开始」造成的长时间空等。
+      const BATCH_SIZE = 20
       let taskId: string | null = null
       let dispatched = 0
       let totalFiles = 0

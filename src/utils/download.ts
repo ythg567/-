@@ -926,7 +926,7 @@ export class AttachmentDownloader {
 
     // 换直链是逐条 JSBridge 调用，文件多时是主要耗时点；
     // 并发过低会导致几千个文件等很久。这里提高上限（受飞书侧稳定性约束，取 30）。
-    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 12))
+    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 6))
     await mapWithConcurrency(this.cellList, limit, async (cell) => {
       if (this.isCancelled()) {
         this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
@@ -1038,7 +1038,7 @@ export class AttachmentDownloader {
     for (let start = 0; start < total; start += size) {
       if (this.isCancelled()) break
       const slice = this.cellList.slice(start, start + size)
-      const limit = Math.max(1, Math.min(this.config.concurrency || 10, 12))
+      const limit = Math.max(1, Math.min(this.config.concurrency || 10, 6))
       await mapWithConcurrency(slice, limit, async (cell) => {
         if (this.isCancelled()) {
           this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
