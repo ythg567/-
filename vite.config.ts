@@ -1,29 +1,68 @@
 import { defineConfig, Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import fs from 'node:fs'
+import path from 'node:path'
 
 /**
- * 把 index.html 里的 JS/CSS 引用改成 jsDelivr CDN 绝对地址。
- * 背景：github.io 在国内加载 1.1MB 的 index.js 极慢，飞书侧边栏卡在自带「加载中」骨架屏。
- * 入口 HTML 仍由 github.io 提供（返回正确 text/html、仅 592B 秒开）；
+ * 资源版本号（发版时手动 +1，如 '212'）。
+ * 关键：jsDelivr 对 gh 资源按【文件路径】缓存，且 purge API 对大 JS 常常无效、
+ * ?v=查询戳也被忽略。唯一可靠破缓存的方法是【换文件名】。
+ * 因此每次发版把 VERSION 改掉，构建产出 index-<VERSION>.js / index-<VERSION>.css，
+ * 并让入口 go.html 指向这个全新 URL，必然触发 CDN 重新拉取。
+ */
+const VERSION = '211'
+const CDN = 'https://cdn.jsdelivr.net/gh/ythg567/-@gh-pages'
+
+/**
+ * 把 index.html 里的 JS/CSS 引用改成 jsDelivr CDN 绝对地址（带版本号文件名）。
+ * 入口 HTML 仍由 github.io 提供（返回正确 text/html、仅几百字节秒开）；
  * 大体积 JS/CSS 走 jsDelivr（快 5-10 倍，带正确 MIME 与 CORS）。
- * 用 ?v=构建时间戳 破 CDN 缓存，每次发版自动失效。
  */
 function cdnAssets(): Plugin {
-  const CDN = 'https://cdn.jsdelivr.net/gh/ythg567/-@gh-pages'
-  const stamp = Date.now().toString(36)
   return {
     name: 'cdn-assets',
     apply: 'build',
     transformIndexHtml(html) {
       return html
-        .replace('src="./assets/index.js"', `src="${CDN}/assets/index.js?v=${stamp}"`)
-        .replace('href="./assets/index.css"', `href="${CDN}/assets/index.css?v=${stamp}"`)
+        .replace('src="./assets/index.js"', `src="${CDN}/assets/index-${VERSION}.js"`)
+        .replace('href="./assets/index.css"', `href="${CDN}/assets/index-${VERSION}.css"`)
+    }
+  }
+}
+
+/**
+ * 构建结束后：把 index.js/index.css 复制一份为带版本号的文件名，
+ * 供 go.html 引用（真正的新 URL，绕过 jsDelivr 深缓存）。
+ */
+function versionedAssets(): Plugin {
+  return {
+    name: 'versioned-assets',
+    apply: 'build',
+    closeBundle() {
+      const assetsDir = path.resolve(__dirname, 'dist/assets')
+      const pairs = [
+        ['index.js', `index-${VERSION}.js`],
+        ['index.css', `index-${VERSION}.css`]
+      ]
+      for (const [src, dest] of pairs) {
+        const from = path.join(assetsDir, src)
+        const to = path.join(assetsDir, dest)
+        if (fs.existsSync(from)) fs.copyFileSync(from, to)
+      }
+      // 同步更新 dist/go.html 的资源引用为带版本号 URL
+      const goPath = path.resolve(__dirname, 'dist/go.html')
+      if (fs.existsSync(goPath)) {
+        let html = fs.readFileSync(goPath, 'utf-8')
+        html = html.replace(/assets\/index[^"']*\.js/, `assets/index-${VERSION}.js`)
+        html = html.replace(/assets\/index[^"']*\.css/, `assets/index-${VERSION}.css`)
+        fs.writeFileSync(goPath, html, 'utf-8')
+      }
     }
   }
 }
 
 export default defineConfig({
-  plugins: [react(), cdnAssets()],
+  plugins: [react(), cdnAssets(), versionedAssets()],
   base: './',
   build: {
     outDir: 'dist',

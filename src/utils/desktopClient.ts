@@ -1,0 +1,117 @@
+/**
+ * 本机下载客户端 API 封装。
+ * 飞书插件（https 页面）通过 http://127.0.0.1:端口 与本机客户端通信。
+ * 客户端已处理 CORS + PNA 预检，这里只需带上令牌请求头。
+ */
+
+export interface DesktopFileItem {
+  index: number
+  name: string
+  url: string
+  /** 相对目录层级，形如 "Ticket001\SerialA\"，留空表示根目录 */
+  folder: string
+  size: number
+}
+
+export interface DesktopTaskPayload {
+  name: string
+  task_dir: string
+  mode: 'zip' | 'individual'
+  zip_name: string
+  output_dir: string
+  concurrency: number
+  items: DesktopFileItem[]
+}
+
+export interface DesktopTaskStatus {
+  id: string
+  name: string
+  status: 'pending' | 'running' | 'done' | 'failed' | 'partial' | 'cancelled'
+  mode: string
+  bytesTotal: number
+  bytesDone: number
+  speed: number
+  zipPath: string
+  message: string
+  items: {
+    index: number
+    name: string
+    folder: string
+    size: number
+    loaded: number
+    status: string
+    message: string
+  }[]
+}
+
+export interface DesktopConfig {
+  host: string
+  port: number
+  token: string
+  outputDir: string
+}
+
+/** 构造本机服务基础地址 */
+function baseUrl(cfg: DesktopConfig): string {
+  const host = (cfg.host || '127.0.0.1').trim()
+  return `http://${host}:${cfg.port || 11549}`
+}
+
+/** 探测本机客户端是否在线（无需令牌） */
+export async function pingDesktop(cfg: DesktopConfig): Promise<{ ok: boolean; version?: string; outputDir?: string; error?: string }> {
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 3000)
+    const resp = await fetch(`${baseUrl(cfg)}/api/ping`, { signal: controller.signal })
+    clearTimeout(timer)
+    if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` }
+    const data = await resp.json()
+    return { ok: !!data.ok, version: data.version, outputDir: data.outputDir }
+  } catch (err: any) {
+    return { ok: false, error: err?.name === 'AbortError' ? '连接超时' : (err?.message || '无法连接') }
+  }
+}
+
+/** 下发下载任务 */
+export async function submitDesktopTask(cfg: DesktopConfig, payload: DesktopTaskPayload): Promise<{ ok: boolean; taskId?: string; error?: string }> {
+  try {
+    const resp = await fetch(`${baseUrl(cfg)}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': cfg.token || '' },
+      body: JSON.stringify(payload)
+    })
+    const data = await resp.json()
+    if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` }
+    return { ok: true, taskId: data.taskId }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '下发失败' }
+  }
+}
+
+/** 查询任务进度 */
+export async function getDesktopTask(cfg: DesktopConfig, taskId: string): Promise<{ ok: boolean; task?: DesktopTaskStatus; error?: string }> {
+  try {
+    const resp = await fetch(`${baseUrl(cfg)}/api/tasks/${encodeURIComponent(taskId)}`, {
+      headers: { 'X-Local-Token': cfg.token || '' }
+    })
+    const data = await resp.json()
+    if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` }
+    return { ok: true, task: data.task }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '查询失败' }
+  }
+}
+
+/** 取消任务 */
+export async function cancelDesktopTask(cfg: DesktopConfig, taskId: string): Promise<boolean> {
+  try {
+    const resp = await fetch(`${baseUrl(cfg)}/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: 'POST',
+      headers: { 'X-Local-Token': cfg.token || '' }
+    })
+    const data = await resp.json()
+    return resp.ok && !!data.ok
+  } catch {
+    return false
+  }
+}
