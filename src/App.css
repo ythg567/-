@@ -323,16 +323,16 @@ body {
 /* ===== 下载方式选择卡片（浏览器下载 / 本机客户端下载）===== */
 .exec-choice-group {
   display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
 .exec-choice {
-  flex: 1;
   position: relative;
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 10px;
+  padding: 9px 11px;
   border: 1px solid #dee0e3;
   border-radius: 8px;
   background: #fff;
@@ -365,7 +365,8 @@ body {
 }
 
 .exec-choice-desc {
-  margin-top: 3px;
+  display: block;
+  margin-top: 2px;
   font-size: 11px;
   color: #646a73;
   line-height: 1.5;
@@ -400,26 +401,50 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
   font-size: 12px;
   font-weight: 600;
   color: #1f2329;
 }
 
+/* 紧凑字段：标签在上、控件在下，省掉左侧 96px 标签占位，
+   让窄侧边栏里的输入框能完整显示 127.0.0.1 / 令牌 */
+.dp-field {
+  margin-bottom: 12px;
+}
+
+.dp-field:last-child {
+  margin-bottom: 0;
+}
+
+.dp-label {
+  font-size: 12px;
+  color: #646a73;
+  margin-bottom: 5px;
+  line-height: 1.4;
+}
+
+.dp-hint {
+  font-size: 11px;
+  color: #8a94a6;
+  margin-top: 5px;
+  line-height: 1.5;
+}
+
 .desktop-conn-row {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
 }
 
 .desktop-conn-row input {
-  flex: 1;
   min-width: 0;
 }
 
 .desktop-conn-row .btn-secondary {
-  flex-shrink: 0;
+  flex: 0 0 auto;
   white-space: nowrap;
+  padding: 6px 10px;
 }
 
 .conn-state {
@@ -1383,6 +1408,31 @@ input:disabled {
   font-size: 12px;
   line-height: 1.6;
   margin-bottom: 16px;
+}
+
+/* 下载进行中：明确告知文件落在本机客户端，避免误以为插件自己在下载 */
+.desktop-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: #eefaf3;
+  border: 1px solid #c3ebd6;
+  color: #10693f;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-bottom: 14px;
+}
+
+.desktop-hint b {
+  font-weight: 600;
+}
+
+.desktop-hint-icon {
+  flex-shrink: 0;
+  font-size: 14px;
+  line-height: 1.4;
 }
 
 .download-metric {

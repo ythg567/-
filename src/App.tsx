@@ -767,7 +767,10 @@ export default function App() {
         })
       })
       setFileItems(items)
-      setTotalBytes(t.bytesTotal || 0)
+      // 统计一律以客户端任务为准：客户端返回的是真正在下载的文件集合，
+      // 与准备阶段的单元格总数不同，这里做权威覆盖。
+      const clientBytes = t.bytesTotal || Array.from(items.values()).reduce((s, i) => s + (i.size || 0), 0)
+      setTotalBytes(clientBytes)
       const failed = t.items.filter((i) => i.status === 'failed').length
       setTotalFiles(t.items.length || 0)
 
@@ -890,9 +893,20 @@ export default function App() {
     )
     downloaderRefForMark.current = downloader
     downloader.on((event) => {
+      // 本机客户端模式下，准备阶段的事件只用于写日志。
+      // 原因：pending 的 total 是「单元格里的附件总数」（含没换到直链的），
+      // 与客户端实际收到的文件数不一致；若写进统计，会出现
+      // 「文件总数 7 / 详情只有 3 个 / 进度按 20.11MB 分母却只累加 3 个文件字节」
+      // 的错乱，表现为进度卡在个位数、看起来像插件自己在下载。
+      // 因此桌面模式的统计一律以客户端返回的任务数据为准。
+      const isDesktop = form.downloadExecution === 'desktop'
       if (event.type === 'pending') {
-        setTotalFiles(event.total)
-        setTotalBytes(event.totalBytes)
+        if (isDesktop) {
+          setDownloadLog((l) => [...l, `准备阶段：共 ${event.total} 个附件，正在换取飞书直链...`])
+        } else {
+          setTotalFiles(event.total)
+          setTotalBytes(event.totalBytes)
+        }
       } else if (event.type === 'info') {
         setDownloadLog((l) => [...l, event.message])
       } else if (event.type === 'warn') {
@@ -900,6 +914,10 @@ export default function App() {
       } else if (event.type === 'error') {
         setDownloadLog((l) => [...l, `失败 #${event.index}：${event.message}`])
       } else if (event.type === 'fileProgress') {
+        if (isDesktop) {
+          // 「直链已获取」不是下载进度，写进详情会显示成一堆 0% 的「下载中」
+          return
+        }
         setFileItems((prev) => {
           const next = new Map(prev)
           next.set(event.item.index, event.item)
@@ -1787,7 +1805,7 @@ export default function App() {
                     <span>
                       <span className="exec-choice-title">在飞书端下载</span>
                       <span className="exec-choice-desc">
-                        浏览器直接下载，无需安装。适合小批量；大文件会受浏览器内存限制。
+                        浏览器直接下载，无需安装。文件较多时受浏览器内存限制。
                       </span>
                     </span>
                   </label>
@@ -1807,7 +1825,7 @@ export default function App() {
                         <span className="exec-badge">推荐</span>
                       </span>
                       <span className="exec-choice-desc">
-                        电脑上的「飞书附件下载器」负责下载。速度快、不限文件大小、支持多级目录。
+                        由你电脑上的下载器完成，速度快、不限大小、支持多级目录。
                       </span>
                     </span>
                   </label>
@@ -1830,77 +1848,71 @@ export default function App() {
                           : '未测试'}
                   </span>
                 </div>
-                <div className="form-row">
-                  <label className="form-label">地址与端口</label>
-                  <div className="form-control">
-                    <div className="desktop-conn-row">
-                      <input
-                        type="text"
-                        placeholder="127.0.0.1"
-                        value={form.desktopHost}
-                        onChange={(e) => updateForm('desktopHost', e.target.value)}
-                        style={{ flex: 2 }}
-                      />
-                      <input
-                        type="number"
-                        placeholder="11549"
-                        value={form.desktopPort}
-                        onChange={(e) => updateForm('desktopPort', Number(e.target.value))}
-                        style={{ flex: 1 }}
-                      />
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={async () => {
-                          setDesktopConnState('testing')
+                <div className="dp-field">
+                  <div className="dp-label">地址与端口</div>
+                  <div className="desktop-conn-row">
+                    <input
+                      type="text"
+                      placeholder="127.0.0.1"
+                      value={form.desktopHost}
+                      onChange={(e) => updateForm('desktopHost', e.target.value)}
+                      style={{ flex: '1 1 auto' }}
+                    />
+                    <input
+                      type="number"
+                      placeholder="11549"
+                      value={form.desktopPort}
+                      onChange={(e) => updateForm('desktopPort', Number(e.target.value))}
+                      style={{ flex: '0 0 96px' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={async () => {
+                        setDesktopConnState('testing')
+                        setDesktopConnMsg('')
+                        const res = await pingDesktop(desktopCfg)
+                        if (res.ok) {
+                          setDesktopConnState('ok')
+                          setDesktopConnMsg(`已连接 v${res.version || '?'}`)
+                          await showToast(`已连接本机客户端 v${res.version || '?'}`, 'success')
+                        } else {
+                          setDesktopConnState('fail')
                           setDesktopConnMsg('')
-                          const res = await pingDesktop(desktopCfg)
-                          if (res.ok) {
-                            setDesktopConnState('ok')
-                            setDesktopConnMsg(`已连接 v${res.version || '?'}`)
-                            await showToast(`已连接本机客户端 v${res.version || '?'}`, 'success')
-                          } else {
-                            setDesktopConnState('fail')
-                            setDesktopConnMsg('')
-                            await showToast(
-                              `连接失败：${res.error || '请确认客户端已启动'}`,
-                              'warning'
-                            )
-                          }
-                        }}
-                      >
-                        测试连接
-                      </button>
-                    </div>
-                    <div className="hint">
-                      端口需与客户端窗口「设置 → 服务」显示的一致（默认 11549）。
-                    </div>
+                          await showToast(
+                            `连接失败：${res.error || '请确认客户端已启动'}`,
+                            'warning'
+                          )
+                        }
+                      }}
+                    >
+                      测试连接
+                    </button>
+                  </div>
+                  <div className="dp-hint">端口需与客户端「设置 → 服务」一致（默认 11549）</div>
+                </div>
+                <div className="dp-field">
+                  <div className="dp-label">客户端令牌</div>
+                  <input
+                    type="text"
+                    placeholder="在客户端「设置 → 凭证」复制"
+                    value={form.desktopToken}
+                    onChange={(e) => updateForm('desktopToken', e.target.value)}
+                  />
+                  <div className="dp-hint">
+                    打开客户端窗口 → 顶部「设置」→ 访问令牌 → 点「复制令牌」粘贴到这里。
                   </div>
                 </div>
-                <div className="form-row">
-                  <label className="form-label">客户端令牌</label>
-                  <div className="form-control">
-                    <input
-                      type="text"
-                      placeholder="在客户端「设置 → 凭证」复制"
-                      value={form.desktopToken}
-                      onChange={(e) => updateForm('desktopToken', e.target.value)}
-                    />
-                    <div className="hint">
-                      打开客户端窗口，点顶部「设置 → 凭证」，复制访问令牌粘贴到这里。
-                    </div>
-                  </div>
-                </div>
-                <div className="form-row">
-                  <label className="form-label">保存目录（可选）</label>
-                  <div className="form-control">
-                    <input
-                      type="text"
-                      placeholder="留空则用客户端默认目录"
-                      value={form.desktopOutputDir}
-                      onChange={(e) => updateForm('desktopOutputDir', e.target.value)}
-                    />
-                    <div className="hint">Windows 路径，如 C:\Users\你的用户名\Downloads\附件。留空使用客户端配置的输出目录。</div>
+                <div className="dp-field">
+                  <div className="dp-label">保存目录（可选）</div>
+                  <input
+                    type="text"
+                    placeholder="留空则用客户端默认目录"
+                    value={form.desktopOutputDir}
+                    onChange={(e) => updateForm('desktopOutputDir', e.target.value)}
+                  />
+                  <div className="dp-hint">
+                    Windows 路径，如 C:\Users\你的用户名\Downloads\附件。留空使用客户端配置的输出目录。
                   </div>
                 </div>
               </div>
@@ -2429,6 +2441,28 @@ function DownloadProgressBody({
           <div className="prepare-hint">
             正在插件内换取飞书签名直链（必须由插件完成），这一步不下载文件；直链就绪后会自动交给本机客户端开始下载。
           </div>
+        ) : desktopPhase === 'downloading' ? (
+          <>
+            <div className="desktop-hint">
+              <span className="desktop-hint-icon">💻</span>
+              <span>
+                文件正在下载到<b>你电脑上的「飞书附件下载器」</b>，本页面只显示进度。
+                下载完成后可在客户端的「任务工作台」查看详情。
+              </span>
+            </div>
+            <div className="download-metrics">
+              <div className="download-metric">
+                <span className="download-metric-icon">{Icons.download2}</span>
+                <span className="download-metric-label">下载速度</span>
+                <span className="download-metric-value">{speedText}</span>
+              </div>
+              <div className="download-metric">
+                <span className="download-metric-icon">{Icons.info}</span>
+                <span className="download-metric-label">剩余时间</span>
+                <span className="download-metric-value">{etaText}</span>
+              </div>
+            </div>
+          </>
         ) : (
           <div className="download-metrics">
             <div className="download-metric">
