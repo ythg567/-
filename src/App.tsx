@@ -20,6 +20,10 @@ import {
   cancelDesktopTask
 } from './utils/desktopClient'
 
+/** 本机客户端安装包下载地址（gh-pages 静态托管，供他人下载安装） */
+const DESKTOP_CLIENT_DOWNLOAD_URL =
+  'https://ythg567.github.io/-/downloads/FeishuDownloader.exe'
+
 // Inline SVG icons (no extra dependency)
 const Icons = {
   cloudDownload: (
@@ -315,6 +319,8 @@ export default function App() {
   /** 本机客户端连接状态：idle=未测试 / testing=测试中 / ok=已连接 / fail=失败 */
   const [desktopConnState, setDesktopConnState] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle')
   const [desktopConnMsg, setDesktopConnMsg] = useState('')
+  /** 准备阶段进度：已获取直链数 / 总数（换直链是逐条 JSBridge 调用，量大时耗时） */
+  const [prepareProgress, setPrepareProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 })
   /** 本机客户端配置（从表单实时生成） */
   const desktopCfg = useMemo<DesktopConfig>(
     () => ({
@@ -902,6 +908,7 @@ export default function App() {
       const isDesktop = form.downloadExecution === 'desktop'
       if (event.type === 'pending') {
         if (isDesktop) {
+          setPrepareProgress({ done: 0, total: event.total })
           setDownloadLog((l) => [...l, `准备阶段：共 ${event.total} 个附件，正在换取飞书直链...`])
         } else {
           setTotalFiles(event.total)
@@ -915,7 +922,9 @@ export default function App() {
         setDownloadLog((l) => [...l, `失败 #${event.index}：${event.message}`])
       } else if (event.type === 'fileProgress') {
         if (isDesktop) {
-          // 「直链已获取」不是下载进度，写进详情会显示成一堆 0% 的「下载中」
+          // 「直链已获取」不是下载进度，写进详情会显示成一堆 0% 的「下载中」。
+          // 但要用它统计准备阶段的进度（文件多时换直链要很久，需要可见反馈）。
+          setPrepareProgress((prev) => ({ ...prev, done: prev.done + 1 }))
           return
         }
         setFileItems((prev) => {
@@ -1915,6 +1924,34 @@ export default function App() {
                     Windows 路径，如 C:\Users\你的用户名\Downloads\附件。留空使用客户端配置的输出目录。
                   </div>
                 </div>
+                <div className="dp-install">
+                  <div className="dp-install-text">
+                    <b>还没有装客户端？</b>
+                    <span>下载后双击运行即可，无需安装、无需配置环境。</span>
+                  </div>
+                  <a
+                    className="dp-install-btn"
+                    href={DESKTOP_CLIENT_DOWNLOAD_URL}
+                    download="FeishuDownloader.exe"
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => {
+                      // 飞书侧边栏可能拦截 exe 直下，改为提示用户复制链接到浏览器下载
+                      e.preventDefault()
+                      const url = DESKTOP_CLIENT_DOWNLOAD_URL
+                      try {
+                        navigator.clipboard?.writeText(url)
+                      } catch {}
+                      showToast(
+                        `下载链接已复制：${url}\n\n若浏览器未自动下载，请粘贴到浏览器地址栏下载。`,
+                        'info'
+                      )
+                      window.open(url, '_blank')
+                    }}
+                  >
+                    ⬇ 下载客户端
+                  </a>
+                </div>
               </div>
             )}
 
@@ -2116,6 +2153,7 @@ export default function App() {
               startTime={startTime}
               packagingPercent={packagingPercent}
               desktopPhase={desktopPhase}
+              prepareProgress={prepareProgress}
               detailTab={detailTab}
               setDetailTab={setDetailTab}
               downloadLog={downloadLog}
@@ -2320,6 +2358,7 @@ interface DownloadProgressBodyProps {
   startTime: number | null
   packagingPercent: number
   desktopPhase: 'preparing' | 'downloading' | null
+  prepareProgress: { done: number; total: number }
   detailTab: 'all' | 'running' | 'failed'
   setDetailTab: (tab: 'all' | 'running' | 'failed') => void
   downloadLog: string[]
@@ -2338,6 +2377,7 @@ function DownloadProgressBody({
   startTime,
   packagingPercent,
   desktopPhase,
+  prepareProgress,
   detailTab,
   setDetailTab,
   downloadLog,
@@ -2439,7 +2479,27 @@ function DownloadProgressBody({
         {/* 速度 / 剩余时间（准备阶段不显示，避免误以为在插件里下载） */}
         {desktopPhase === 'preparing' ? (
           <div className="prepare-hint">
-            正在插件内换取飞书签名直链（必须由插件完成），这一步不下载文件；直链就绪后会自动交给本机客户端开始下载。
+            <div className="prepare-progress-row">
+              <span>正在换取飞书签名直链（这一步不下载文件）</span>
+              <span className="prepare-progress-num">
+                {prepareProgress.total > 0
+                  ? `${prepareProgress.done} / ${prepareProgress.total}（${Math.round((prepareProgress.done / prepareProgress.total) * 100)}%）`
+                  : '--'}
+              </span>
+            </div>
+            <div className="prepare-progress-bar">
+              <div
+                className="prepare-progress-fill"
+                style={{
+                  width: `${prepareProgress.total > 0
+                    ? Math.min(100, (prepareProgress.done / prepareProgress.total) * 100)
+                    : 0}%`
+                }}
+              />
+            </div>
+            <div className="prepare-tip">
+              直链就绪后会自动交给本机客户端开始下载。文件较多时这一步需要一些时间，请勿关闭。
+            </div>
           </div>
         ) : desktopPhase === 'downloading' ? (
           <>

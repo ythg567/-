@@ -474,6 +474,51 @@ body {
   background: currentColor;
 }
 
+/* 客户端安装入口 */
+.dp-install {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px dashed #b8cdfa;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.dp-install-text {
+  min-width: 0;
+  font-size: 11px;
+  color: #646a73;
+  line-height: 1.5;
+}
+
+.dp-install-text b {
+  display: block;
+  font-size: 12px;
+  color: #1f2329;
+  margin-bottom: 2px;
+}
+
+.dp-install-btn {
+  flex: 0 0 auto;
+  display: inline-block;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: #3370ff;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dp-install-btn:hover {
+  background: #2859d6;
+}
+
 .form-control.inline {
   display: flex;
   align-items: center;
@@ -1408,6 +1453,40 @@ input:disabled {
   font-size: 12px;
   line-height: 1.6;
   margin-bottom: 16px;
+}
+
+.prepare-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prepare-progress-num {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.prepare-progress-bar {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: 3px;
+  background: #d6e6fb;
+  overflow: hidden;
+}
+
+.prepare-progress-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: #3370ff;
+  transition: width 0.25s ease;
+}
+
+.prepare-tip {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #4a7ab5;
+  line-height: 1.5;
 }
 
 /* 下载进行中：明确告知文件落在本机客户端，避免误以为插件自己在下载 */

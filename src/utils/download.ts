@@ -7,6 +7,17 @@ import {
   getUniqueName
 } from './fileName'
 
+/** 给 Promise 加超时保护：JSBridge 调用挂起时不至于让整批任务卡死。 */
+function withTimeout<T>(promise: Promise<T>, ms: number, label = ''): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label || '操作'}超时（${Math.round(ms / 1000)}s）`)), ms)
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v) },
+      (e) => { clearTimeout(timer); reject(e) }
+    )
+  })
+}
+
 export interface DownloadConfig {
   tableId: string
   viewId: string
@@ -469,11 +480,18 @@ export class AttachmentDownloader {
   }
 
   private async resolveUrl(cell: AttachmentItem) {
-    const url = await this.apis.getAttachmentUrl(
-      this.config.tableId,
-      cell.token,
-      cell.fieldId,
-      cell.recordId
+    // 关键：单个附件的 JSBridge 调用若不返回（飞书侧偶发挂起），
+    // 没有超时就会让整批 mapWithConcurrency 永远等待，表现为进度卡在 0%。
+    // 这里加超时，超时按失败处理并继续下一个，保证批次能推进完。
+    const url = await withTimeout(
+      this.apis.getAttachmentUrl(
+        this.config.tableId,
+        cell.token,
+        cell.fieldId,
+        cell.recordId
+      ),
+      20000,
+      '获取下载链接'
     )
     if (!url) throw new Error('无法获取附件下载链接')
     cell.fileUrl = url
@@ -800,7 +818,9 @@ export class AttachmentDownloader {
     this.emit({ type: 'info', message: `正在获取 ${this.cellList.length} 个附件的下载直链...` })
 
     // 解析直链时控制并发（提高并发上限以加快 ef2 生成；飞书有限流，故上限 15）
-    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 15))
+    // 换直链是逐条 JSBridge 调用，文件多时是主要耗时点；
+    // 并发过低会导致几千个文件等很久。这里提高上限（受飞书侧稳定性约束，取 30）。
+    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 30))
     await mapWithConcurrency(this.cellList, limit, async (cell) => {
       if (this.isCancelled()) {
         this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
@@ -904,7 +924,9 @@ export class AttachmentDownloader {
       message: `准备阶段：正在插件内获取 ${this.cellList.length} 个附件的飞书直链（此步骤需飞书登录态，必须在插件中完成；随后文件会转到本机客户端下载）...`
     })
 
-    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 15))
+    // 换直链是逐条 JSBridge 调用，文件多时是主要耗时点；
+    // 并发过低会导致几千个文件等很久。这里提高上限（受飞书侧稳定性约束，取 30）。
+    const limit = Math.max(1, Math.min(this.config.concurrency || 10, 30))
     await mapWithConcurrency(this.cellList, limit, async (cell) => {
       if (this.isCancelled()) {
         this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
