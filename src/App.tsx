@@ -23,6 +23,9 @@ import {
 /** 本机客户端安装包下载地址（gh-pages 静态托管，供他人下载安装） */
 const DESKTOP_CLIENT_DOWNLOAD_URL =
   'https://ythg567.github.io/-/downloads/FeishuDownloader.exe'
+/** 备用下载通道（GitHub Release，国内偶尔比 Pages 稳） */
+const DESKTOP_CLIENT_DOWNLOAD_ALT =
+  'https://github.com/ythg567/-/releases/download/v1.4.0/FeishuDownloader.exe'
 
 // Inline SVG icons (no extra dependency)
 const Icons = {
@@ -1929,28 +1932,38 @@ export default function App() {
                     <b>还没有装客户端？</b>
                     <span>下载后双击运行即可，无需安装、无需配置环境。</span>
                   </div>
-                  <a
-                    className="dp-install-btn"
-                    href={DESKTOP_CLIENT_DOWNLOAD_URL}
-                    download="FeishuDownloader.exe"
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => {
-                      // 飞书侧边栏可能拦截 exe 直下，改为提示用户复制链接到浏览器下载
-                      e.preventDefault()
-                      const url = DESKTOP_CLIENT_DOWNLOAD_URL
-                      try {
-                        navigator.clipboard?.writeText(url)
-                      } catch {}
-                      showToast(
-                        `下载链接已复制：${url}\n\n若浏览器未自动下载，请粘贴到浏览器地址栏下载。`,
-                        'info'
-                      )
-                      window.open(url, '_blank')
-                    }}
-                  >
-                    ⬇ 下载客户端
-                  </a>
+                  <div className="dp-install-actions">
+                    <a
+                      className="dp-install-btn"
+                      href={DESKTOP_CLIENT_DOWNLOAD_URL}
+                      download="FeishuDownloader.exe"
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => {
+                        // 飞书侧边栏可能拦截 exe 直下，改为复制链接并新开窗口
+                        e.preventDefault()
+                        try {
+                          navigator.clipboard?.writeText(DESKTOP_CLIENT_DOWNLOAD_URL)
+                        } catch {}
+                        showToast(
+                          '下载链接已复制。若未自动下载，请粘贴到浏览器地址栏打开。',
+                          'info'
+                        )
+                        window.open(DESKTOP_CLIENT_DOWNLOAD_URL, '_blank')
+                      }}
+                    >
+                      ⬇ 下载客户端
+                    </a>
+                    <a
+                      className="dp-install-alt"
+                      href={DESKTOP_CLIENT_DOWNLOAD_ALT}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="备用下载通道（GitHub Release）"
+                    >
+                      备用通道
+                    </a>
+                  </div>
                 </div>
               </div>
             )}

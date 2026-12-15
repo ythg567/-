@@ -515,6 +515,26 @@ body {
   cursor: pointer;
 }
 
+.dp-install-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.dp-install-alt {
+  font-size: 11px;
+  color: #8a94a6;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.dp-install-alt:hover {
+  color: #3370ff;
+  text-decoration: underline;
+}
+
 .dp-install-btn:hover {
   background: #2859d6;
 }
