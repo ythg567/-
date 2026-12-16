@@ -58,7 +58,7 @@ function baseUrl(cfg: DesktopConfig): string {
 }
 
 /** 探测本机客户端是否在线（无需令牌） */
-export async function pingDesktop(cfg: DesktopConfig): Promise<{ ok: boolean; version?: string; outputDir?: string; error?: string }> {
+export async function pingDesktop(cfg: DesktopConfig): Promise<{ ok: boolean; version?: string; outputDir?: string; token?: string; error?: string }> {
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 3000)
@@ -66,7 +66,7 @@ export async function pingDesktop(cfg: DesktopConfig): Promise<{ ok: boolean; ve
     clearTimeout(timer)
     if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` }
     const data = await resp.json()
-    return { ok: !!data.ok, version: data.version, outputDir: data.outputDir }
+    return { ok: !!data.ok, version: data.version, outputDir: data.outputDir, token: data.token }
   } catch (err: any) {
     return { ok: false, error: err?.name === 'AbortError' ? '连接超时' : (err?.message || '无法连接') }
   }

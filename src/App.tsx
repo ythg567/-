@@ -839,10 +839,8 @@ export default function App() {
       )
       return
     }
-    if (!desktopCfg.token) {
-      await showToast('请先在客户端设置里填入令牌', 'warning')
-      return
-    }
+    if (!desktopCfg.token && ping.token) updateForm('desktopToken', ping.token)
+    const cfg = { ...desktopCfg, token: desktopCfg.token || ping.token || '' }
     const baseId = (selection?.baseId || '').trim()
     const tableId = (form.tableId || selection?.tableId || '').trim()
     const viewId = (form.viewId || selection?.viewId || '').trim()
@@ -868,7 +866,7 @@ export default function App() {
     setIsDownloading(true)
     setDesktopPhase('preparing')
     setDownloadLog((l) => [...l, '任务已发送到客户端，客户端正在用已登录的飞书账号换取直链...'])
-    const r = await submitClientSelfTask(desktopCfg, {
+    const r = await submitClientSelfTask(cfg, {
       baseId,
       tableId,
       viewId,
@@ -876,7 +874,7 @@ export default function App() {
       recordIds,
       name,
       mode: form.downloadMode,
-      outputDir: desktopCfg.outputDir,
+      outputDir: cfg.outputDir,
       concurrency: form.concurrency
     })
     if (!r.ok || !r.taskId) {
@@ -888,7 +886,7 @@ export default function App() {
     setDesktopPhase('downloading')
     setPrepareProgress({ done: 0, total: 0 })
     setDownloadLog((l) => [...l, `客户端已接管任务（${r.count} 个文件），开始下载`])
-    pollDesktopTask(desktopCfg, r.taskId)
+    pollDesktopTask(cfg, r.taskId)
   }
 
   /** 本机客户端下载流程：先探测 → 收集直链 → 下发任务 → 轮询进度 */
@@ -903,10 +901,7 @@ export default function App() {
       )
       return
     }
-    if (!desktopCfg.token) {
-      await showToast('请先在「高级配置」中填入本机客户端令牌（客户端界面可复制）', 'warning')
-      return
-    }
+    if (!desktopCfg.token && ping.token) updateForm('desktopToken', ping.token)
 
     let selectedRecordIds: string[] | undefined
     if (selectedOnly) {
@@ -2048,6 +2043,7 @@ export default function App() {
                         if (res.ok) {
                           setDesktopConnState('ok')
                           setDesktopConnMsg(`已连接 v${res.version || '?'}`)
+                          if (res.token) updateForm('desktopToken', res.token)
                           await showToast(`已连接本机客户端 v${res.version || '?'}`, 'success')
                         } else {
                           setDesktopConnState('fail')
