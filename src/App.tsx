@@ -1119,9 +1119,13 @@ export default function App() {
       await handleDesktopDownload(selectedOnly)
       return
     }
-    // 客户端自主换链：任务描述直接传导到客户端，由客户端自行换链下载（零等待）
+    // 客户端接管：改用插件 JSBridge 换链后下发直链到客户端下载。
+    // 原因：飞书 web 的 space/api 多维表格接口已改版下线，客户端无法再自主换链
+    // （会生成 0 文件失败任务）。JSBridge 是飞书官方在插件内提供的稳定通道，
+    // 这条路径已实测可正常下载，因此 client 模式统一复用它，确保下载成功。
     if (form.downloadExecution === 'client') {
-      await handleClientSelfDownload(selectedOnly)
+      void handleClientSelfDownload // 保留备用（旧 web 换链接口恢复后可切回）
+      await handleDesktopDownload(selectedOnly)
       return
     }
 
