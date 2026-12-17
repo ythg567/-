@@ -1092,6 +1092,12 @@ export default function App() {
       mode: form.downloadMode,
       outputDir: cfg.outputDir,
       concurrency: form.concurrency,
+      fileNameType: form.fileNameType,
+      fileNameFieldIds: form.fileNameFieldIds || [],
+      fileNameOrderIds: form.fileNameOrderIds || [],
+      nameDelimiter: form.nameDelimiter,
+      folderClassification: form.folderClassification,
+      folderLevels: form.folderLevels || [],
       personalBaseToken: autoToken || undefined
     })
     if (!r.ok || !r.taskId) {
@@ -2621,7 +2627,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.1.3
+            当前版本 2.1.4
           </div>
         </div>
       )}

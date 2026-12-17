@@ -189,6 +189,12 @@ export async function quickDownload(
     mode: 'zip' | 'individual'
     outputDir: string
     concurrency: number
+    fileNameType?: string
+    fileNameFieldIds?: string[]
+    fileNameOrderIds?: string[]
+    nameDelimiter?: string
+    folderClassification?: boolean
+    folderLevels?: { fieldId: string }[]
     personalBaseToken?: string
   }
 ): Promise<{ ok: boolean; taskId?: string; count?: number; mode?: string; error?: string }> {
@@ -208,6 +214,12 @@ export async function quickDownload(
         zip_name: payload.mode === 'zip' ? payload.name : '',
         output_dir: payload.outputDir,
         concurrency: payload.concurrency,
+        fileNameType: payload.fileNameType || 'original',
+        fileNameFieldIds: payload.fileNameFieldIds || [],
+        fileNameOrderIds: payload.fileNameOrderIds || [],
+        nameDelimiter: payload.nameDelimiter ?? '-',
+        folderClassification: !!payload.folderClassification,
+        folderLevels: payload.folderLevels || [],
         personalBaseToken: payload.personalBaseToken || ''
       })
     })
