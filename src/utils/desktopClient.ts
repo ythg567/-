@@ -102,6 +102,34 @@ export async function getDesktopTask(cfg: DesktopConfig, taskId: string): Promis
   }
 }
 
+/** 拉取本机客户端的全部下载任务（用于「下载记录」） */
+export async function listDesktopTasks(cfg: DesktopConfig): Promise<{ ok: boolean; tasks?: any[]; error?: string }> {
+  try {
+    const resp = await fetch(`${baseUrl(cfg)}/api/tasks`, {
+      headers: { 'X-Local-Token': cfg.token || '' }
+    })
+    const data = await resp.json()
+    if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` }
+    return { ok: true, tasks: data.tasks || [] }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '查询失败' }
+  }
+}
+
+/** 让本机客户端重试某个任务的失败文件 */
+export async function retryFailedTask(cfg: DesktopConfig, taskId: string): Promise<{ ok: boolean; retried?: number; error?: string }> {
+  try {
+    const resp = await fetch(`${baseUrl(cfg)}/api/tasks/${encodeURIComponent(taskId)}/retry-failed`, {
+      headers: { 'X-Local-Token': cfg.token || '' }
+    })
+    const data = await resp.json()
+    if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` }
+    return { ok: true, retried: data.retried || 0 }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '重试失败' }
+  }
+}
+
 /** 取消任务 */
 /** 客户端自主换链：只下发任务描述，由客户端用登录态自行换链并下载 */
 export async function submitClientSelfTask(

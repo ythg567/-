@@ -19,7 +19,9 @@ import {
   appendDesktopTask,
   submitClientSelfTask,
   getDesktopTask,
-  cancelDesktopTask
+  cancelDesktopTask,
+  listDesktopTasks,
+  retryFailedTask
 } from './utils/desktopClient'
 
 /** 本机客户端安装包下载页（独立页面，飞书 webview 无法直接下载 exe，故跳转到页面再点） */
@@ -284,6 +286,9 @@ export default function App() {
   } = useBitable()
 
   const [activeTab, setActiveTab] = useState<Tab>('download')
+  // 下载记录：从本机客户端拉取历史任务
+  const [downloadRecords, setDownloadRecords] = useState<any[]>([])
+  const [recordsLoading, setRecordsLoading] = useState(false)
   const [form, setForm] = useState<FormState>(defaultForm)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -335,6 +340,40 @@ export default function App() {
     }),
     [form.desktopHost, form.desktopPort, form.desktopToken, form.desktopOutputDir]
   )
+
+  /** 重进飞书页面时续接上次的客户端任务：下载由本机客户端独立执行，
+   *  离开页面只中断「查看进度」。凭持久化 taskId 重挂轮询即可恢复。 */
+  useEffect(() => {
+    let tid: string | null = null
+    try { tid = localStorage.getItem('feishu_desktop_active_task') } catch {}
+    if (!tid) return
+    desktopTaskIdRef.current = tid
+    setIsDownloading(true)
+    setDesktopPhase('downloading')
+    pollDesktopTask(desktopCfg, tid)
+    showToast('已续接上次的下载任务进度（下载在本机客户端持续进行）', 'info')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  /** 从本机客户端拉取下载记录；切到「我的-下载记录」或点击刷新时调用 */
+  const loadDownloadRecords = async () => {
+    setRecordsLoading(true)
+    const r = await listDesktopTasks(desktopCfg)
+    if (r.ok) setDownloadRecords(r.tasks || [])
+    else showToast(`读取下载记录失败：${r.error || '未知错误'}`, 'warning')
+    setRecordsLoading(false)
+  }
+
+  /** 在客户端重试某个任务的失败文件 */
+  const handleRetryTaskFailed = async (taskId: string) => {
+    const r = await retryFailedTask(desktopCfg, taskId)
+    if (r.ok) {
+      showToast(`已重新下载 ${r.retried} 个失败文件（在电脑端客户端查看进度）`, 'success')
+      setTimeout(loadDownloadRecords, 1500)
+    } else {
+      showToast(`重试失败：${r.error || '未知错误'}`, 'warning')
+    }
+  }
 
   // ef2 导出「确认预览」弹窗相关状态
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -801,6 +840,7 @@ export default function App() {
       setIsDownloading(false)
       setIsPackaging(false)
       desktopTaskIdRef.current = null
+      try { localStorage.removeItem('feishu_desktop_active_task') } catch {}
       const statusText: Record<string, string> = {
         done: '全部下载完成（本机客户端）',
         partial: `下载完成，${failed} 个失败（本机客户端）`,
@@ -1037,6 +1077,7 @@ export default function App() {
           return
         }
         desktopTaskIdRef.current = submit.taskId
+        try { localStorage.setItem('feishu_desktop_active_task', submit.taskId) } catch {}
         setDesktopPhase('downloading')
         pollDesktopTask(desktopCfg, submit.taskId)
         setDownloadLog((l) => [...l, `已获取 ${okItems.length} 条直链，正在下发到本机客户端...`])
@@ -1080,6 +1121,7 @@ export default function App() {
             }
             taskId = submit.taskId
             desktopTaskIdRef.current = taskId
+            try { localStorage.setItem('feishu_desktop_active_task', taskId) } catch {}
             setDesktopPhase('downloading')
             pollDesktopTask(desktopCfg, taskId)
             setDownloadLog((l) => [...l, `已下发第 1 批 ${batch.length} 个文件到本机客户端，客户端开始下载...`])
@@ -1529,7 +1571,7 @@ export default function App() {
           <span className="tab-icon">{Icons.cloudDownload}</span>
           下载
         </button>
-        <button className={activeTab === 'my' ? 'active' : ''} onClick={() => setActiveTab('my')}>
+        <button className={activeTab === 'my' ? 'active' : ''} onClick={() => { setActiveTab('my'); loadDownloadRecords() }}>
           <span className="tab-icon">{Icons.person}</span>
           我的
         </button>
@@ -2241,6 +2283,42 @@ export default function App() {
             <button type="button" onClick={() => window.location.reload()}>
               {Icons.refresh}
             </button>
+          </div>
+
+          <div className="card" style={{ padding: 14, marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <strong>下载记录（本机客户端）</strong>
+              <button type="button" className="btn-secondary" disabled={recordsLoading} onClick={loadDownloadRecords}>
+                {recordsLoading ? '读取中…' : '刷新'}
+              </button>
+            </div>
+            {downloadRecords.length === 0 ? (
+              <div style={{ color: '#8a94a6', fontSize: 12 }}>点击「刷新」查看本机客户端的下载任务记录</div>
+            ) : (
+              <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                {downloadRecords.map((t) => {
+                  const items = t.items || []
+                  const fail = items.filter((i: any) => i.status === 'failed').length
+                  const ok = items.filter((i: any) => i.status === 'success').length
+                  const st = t.runtime?.status || t.status || '-'
+                  return (
+                    <div key={t.id} style={{ borderBottom: '1px solid #eef0f4', padding: '8px 0' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: 13, fontWeight: 600 }}>{t.name || '未命名任务'}</span>
+                        <span style={{ fontSize: 11, color: '#8a94a6' }}>{st}</span>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#8a94a6', marginTop: 3 }}>
+                        成功 {ok} / 失败 {fail} / 共 {items.length} · {new Date((t.created_at || 0) * 1000).toLocaleString()}
+                      </div>
+                      {fail > 0 && (
+                        <button type="button" className="btn-secondary" style={{ marginTop: 6, fontSize: 11 }}
+                          onClick={() => handleRetryTaskFailed(t.id)}>重试失败项（电脑端）</button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           <div className="card member-card">
