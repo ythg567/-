@@ -26,7 +26,7 @@ export interface DesktopTaskPayload {
 export interface DesktopTaskStatus {
   id: string
   name: string
-  status: 'pending' | 'running' | 'done' | 'failed' | 'partial' | 'cancelled'
+  status: 'pending' | 'running' | 'paused' | 'done' | 'failed' | 'partial' | 'cancelled'
   mode: string
   bytesTotal: number
   bytesDone: number
@@ -189,6 +189,7 @@ export async function quickDownload(
     mode: 'zip' | 'individual'
     outputDir: string
     concurrency: number
+    personalBaseToken?: string
   }
 ): Promise<{ ok: boolean; taskId?: string; count?: number; mode?: string; error?: string }> {
   try {
@@ -206,7 +207,8 @@ export async function quickDownload(
         mode: payload.mode,
         zip_name: payload.mode === 'zip' ? payload.name : '',
         output_dir: payload.outputDir,
-        concurrency: payload.concurrency
+        concurrency: payload.concurrency,
+        personalBaseToken: payload.personalBaseToken || ''
       })
     })
     const data = await resp.json().catch(() => ({}))

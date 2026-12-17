@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { bitable } from '@lark-base-open/js-sdk'
 import {
   useBitable,
   IFieldMeta,
@@ -323,6 +324,26 @@ export default function App() {
   const cancelledRef = useRef(false)
   /** 本机客户端当前任务 id 与轮询定时器 */
   const desktopTaskIdRef = useRef<string | null>(null)
+
+  // 自动获取当前多维表格授权码（PersonalBaseToken）：插件运行在表格内，
+  // 表格打开即自动读取，无需手动复制；且天然按当前表格取值（一表一码）。
+  const [personalBaseToken, setPersonalBaseToken] = useState('')
+  const fetchPersonalBaseToken = async (): Promise<string> => {
+    try {
+      const t = await (bitable as any)?.bridge?.getPersonalBaseToken?.()
+      if (t) {
+        setPersonalBaseToken(t)
+        return t as string
+      }
+    } catch {
+      // 无管理权限或接口不可用时静默降级（走插件 JSBridge 换链）
+    }
+    return ''
+  }
+  useEffect(() => {
+    void fetchPersonalBaseToken()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const desktopTimerRef = useRef<number | null>(null)
   /** 本机客户端下载阶段：preparing=插件内换直链中 / downloading=客户端下载中 / null=非桌面模式 */
   const [desktopPhase, setDesktopPhase] = useState<'preparing' | 'downloading' | null>(null)
@@ -829,8 +850,12 @@ export default function App() {
         setDownloadLog((l) => [...l, t.message])
       }
 
-      if (t.status === 'running' || t.status === 'pending') {
+      if (t.status === 'running' || t.status === 'pending' || t.status === 'paused') {
         setIsDownloading(true)
+        if (t.status === 'paused' && lastLog !== 'paused') {
+          lastLog = 'paused'
+          setDownloadLog((l) => [...l, '⏸ 下载已暂停（在电脑端客户端点击「暂停/继续」可恢复）'])
+        }
         return
       }
       // 结束
@@ -932,7 +957,7 @@ export default function App() {
 
   /** 方案A 秒级下载：客户端已配 personal_base_token 时，只把表格链接发过去，
    *  由客户端直接调飞书开放平台 API 秒级批量换链并下载。飞书端零换链等待。 */
-  const handleQuickDownload = async (selectedOnly: boolean, pingToken: string) => {
+  const handleQuickDownload = async (selectedOnly: boolean, pingToken: string, autoToken: string) => {
     const cfg = { ...desktopCfg, token: desktopCfg.token || pingToken || '' }
     await showToast('正在把表格链接发送到本机客户端（秒级换链）...', 'info')
     const baseId = (selection?.baseId || '').trim()
@@ -969,7 +994,8 @@ export default function App() {
       name,
       mode: form.downloadMode,
       outputDir: cfg.outputDir,
-      concurrency: form.concurrency
+      concurrency: form.concurrency,
+      personalBaseToken: autoToken || undefined
     })
     if (!r.ok || !r.taskId) {
       setIsDownloading(false)
@@ -1214,9 +1240,10 @@ export default function App() {
     // 客户端直接调开放平台 API 秒级换链下载（飞书端零等待）。
     if (form.downloadExecution === 'desktop' || form.downloadExecution === 'client') {
       const ping = await pingDesktop(desktopCfg)
-      if (ping.ok && ping.personalTokenConfigured) {
+      const autoToken = personalBaseToken || (await fetchPersonalBaseToken())
+      if (ping.ok && (ping.personalTokenConfigured || autoToken)) {
         if (!desktopCfg.token && ping.token) updateForm('desktopToken', ping.token)
-        await handleQuickDownload(selectedOnly, ping.token || '')
+        await handleQuickDownload(selectedOnly, ping.token || '', autoToken)
         return
       }
       // 未配置个人令牌：保持原路径（插件 JSBridge 换链 → 下发直链），
