@@ -328,15 +328,27 @@ export default function App() {
   // 自动获取当前多维表格授权码（PersonalBaseToken）：插件运行在表格内，
   // 表格打开即自动读取，无需手动复制；且天然按当前表格取值（一表一码）。
   const [personalBaseToken, setPersonalBaseToken] = useState('')
+  const personalTokenErrRef = useRef('')
   const fetchPersonalBaseToken = async (): Promise<string> => {
     try {
-      const t = await (bitable as any)?.bridge?.getPersonalBaseToken?.()
-      if (t) {
-        setPersonalBaseToken(t)
-        return t as string
+      const bridge: any = (bitable as any)?.bridge
+      if (!bridge?.getPersonalBaseToken) {
+        personalTokenErrRef.current = '当前飞书环境不支持自动获取授权码'
+        return ''
       }
-    } catch {
-      // 无管理权限或接口不可用时静默降级（走插件 JSBridge 换链）
+      const raw: any = await Promise.race([
+        bridge.getPersonalBaseToken(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('获取授权码超时')), 6000))
+      ])
+      const t = typeof raw === 'string' ? raw : (raw && (raw.personalBaseToken || raw.token)) || ''
+      if (t) {
+        personalTokenErrRef.current = ''
+        setPersonalBaseToken(t)
+        return String(t)
+      }
+      personalTokenErrRef.current = '授权码为空（需表格所有者/可管理权限）'
+    } catch (e: any) {
+      personalTokenErrRef.current = e?.message || '获取授权码失败'
     }
     return ''
   }
@@ -1168,7 +1180,7 @@ export default function App() {
       // 不必等几千个直链全部就绪才开始下载。
       // 首批尽量小：让客户端在十几秒内就能开工下载，
       // 避免「等全部直链换完才开始」造成的长时间空等。
-      const BATCH_SIZE = 20
+      const BATCH_SIZE = 40
       let taskId: string | null = null
       let dispatched = 0
       let totalFiles = 0
@@ -1248,6 +1260,12 @@ export default function App() {
       }
       // 未配置个人令牌：保持原路径（插件 JSBridge 换链 → 下发直链），
       // 正在使用本软件下载的旧用户完全不受影响。
+      if (!ping.ok) {
+        await showToast(`无法连接本机客户端（${ping.error || '未知错误'}）。请先启动「飞书附件下载器」。`, 'warning')
+        return
+      }
+      setDownloadLog((l) => [...l, `未自动获取授权码（${personalTokenErrRef.current || '未知原因'}），本次改用逐条换链（较慢）`])
+      await showToast(`未能自动获取授权码（${personalTokenErrRef.current || '未知原因'}），本次使用逐条换链（较慢）`, 'warning')
       void handleClientSelfDownload // 保留备用
       await handleDesktopDownload(selectedOnly)
       return

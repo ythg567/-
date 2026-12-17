@@ -1038,7 +1038,7 @@ export class AttachmentDownloader {
     for (let start = 0; start < total; start += size) {
       if (this.isCancelled()) break
       const slice = this.cellList.slice(start, start + size)
-      const limit = Math.max(1, Math.min(this.config.concurrency || 10, 6))
+      const limit = Math.max(1, Math.min(this.config.concurrency || 12, 16))
       await mapWithConcurrency(slice, limit, async (cell) => {
         if (this.isCancelled()) {
           this.emitFileProgress(cell.order, cell.displayName, cell.size, 0, 'cancelled', '已取消')
