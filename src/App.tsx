@@ -18,6 +18,7 @@ import {
   submitDesktopTask,
   appendDesktopTask,
   submitClientSelfTask,
+  quickDownload,
   getDesktopTask,
   cancelDesktopTask,
   listDesktopTasks,
@@ -929,6 +930,58 @@ export default function App() {
     pollDesktopTask(cfg, r.taskId)
   }
 
+  /** 方案A 秒级下载：客户端已配 personal_base_token 时，只把表格链接发过去，
+   *  由客户端直接调飞书开放平台 API 秒级批量换链并下载。飞书端零换链等待。 */
+  const handleQuickDownload = async (selectedOnly: boolean, pingToken: string) => {
+    const cfg = { ...desktopCfg, token: desktopCfg.token || pingToken || '' }
+    await showToast('正在把表格链接发送到本机客户端（秒级换链）...', 'info')
+    const baseId = (selection?.baseId || '').trim()
+    const tableId = (form.tableId || selection?.tableId || '').trim()
+    const viewId = (form.viewId || selection?.viewId || '').trim()
+    if (!baseId || !tableId) {
+      await showToast('未能识别当前多维表格，请在客户端里用链接方式下载', 'warning')
+      return
+    }
+    let recordIds: string[] = []
+    if (selectedOnly) {
+      recordIds = (await getSelectedRecordIds(form.tableId, form.viewId)) || []
+      if (recordIds.length === 0) {
+        await showToast('当前没有选中的记录', 'warning')
+        return
+      }
+    }
+    const name =
+      form.zipNaming === 'custom' && form.zipNameCustom.trim()
+        ? sanitizeFileName(form.zipNameCustom.trim())
+        : activeTable?.name || '附件下载'
+
+    setIsDownloading(true)
+    setProgressOpen(true)
+    setProgressMode('download')
+    setDesktopPhase('preparing')
+    setDownloadLog(['表格链接已发送到客户端，正在通过飞书开放平台秒级批量换取直链...'])
+    const r = await quickDownload(cfg, {
+      baseId,
+      tableId,
+      viewId,
+      fieldIds: form.attachmentFieldIds || [],
+      recordIds,
+      name,
+      mode: form.downloadMode,
+      outputDir: cfg.outputDir,
+      concurrency: form.concurrency
+    })
+    if (!r.ok || !r.taskId) {
+      setIsDownloading(false)
+      await showToast(`秒级任务传导失败：${r.error || '未知错误'}`, 'warning')
+      return
+    }
+    desktopTaskIdRef.current = r.taskId
+    setDesktopPhase('downloading')
+    setDownloadLog((l) => [...l, `客户端已接管（开放平台模式），直链在后台换取，下载即将开始`])
+    pollDesktopTask(cfg, r.taskId)
+  }
+
   /** 本机客户端下载流程：先探测 → 收集直链 → 下发任务 → 轮询进度 */
   const handleDesktopDownload = async (selectedOnly: boolean) => {
     // 探测客户端
@@ -1156,17 +1209,19 @@ export default function App() {
       return
     }
 
-    // 本机客户端模式走独立流程
-    if (form.downloadExecution === 'desktop') {
-      await handleDesktopDownload(selectedOnly)
-      return
-    }
-    // 客户端接管：改用插件 JSBridge 换链后下发直链到客户端下载。
-    // 原因：飞书 web 的 space/api 多维表格接口已改版下线，客户端无法再自主换链
-    // （会生成 0 文件失败任务）。JSBridge 是飞书官方在插件内提供的稳定通道，
-    // 这条路径已实测可正常下载，因此 client 模式统一复用它，确保下载成功。
-    if (form.downloadExecution === 'client') {
-      void handleClientSelfDownload // 保留备用（旧 web 换链接口恢复后可切回）
+    // 本机客户端模式（desktop / client）统一先探测：
+    // 方案A —— 客户端若已配置 personal_base_token，只发表格链接，
+    // 客户端直接调开放平台 API 秒级换链下载（飞书端零等待）。
+    if (form.downloadExecution === 'desktop' || form.downloadExecution === 'client') {
+      const ping = await pingDesktop(desktopCfg)
+      if (ping.ok && ping.personalTokenConfigured) {
+        if (!desktopCfg.token && ping.token) updateForm('desktopToken', ping.token)
+        await handleQuickDownload(selectedOnly, ping.token || '')
+        return
+      }
+      // 未配置个人令牌：保持原路径（插件 JSBridge 换链 → 下发直链），
+      // 正在使用本软件下载的旧用户完全不受影响。
+      void handleClientSelfDownload // 保留备用
       await handleDesktopDownload(selectedOnly)
       return
     }

@@ -58,7 +58,7 @@ function baseUrl(cfg: DesktopConfig): string {
 }
 
 /** 探测本机客户端是否在线（无需令牌） */
-export async function pingDesktop(cfg: DesktopConfig): Promise<{ ok: boolean; version?: string; outputDir?: string; token?: string; error?: string }> {
+export async function pingDesktop(cfg: DesktopConfig): Promise<{ ok: boolean; version?: string; outputDir?: string; token?: string; personalTokenConfigured?: boolean; error?: string }> {
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 3000)
@@ -66,7 +66,7 @@ export async function pingDesktop(cfg: DesktopConfig): Promise<{ ok: boolean; ve
     clearTimeout(timer)
     if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` }
     const data = await resp.json()
-    return { ok: !!data.ok, version: data.version, outputDir: data.outputDir, token: data.token }
+    return { ok: !!data.ok, version: data.version, outputDir: data.outputDir, token: data.token, personalTokenConfigured: !!data.personalTokenConfigured }
   } catch (err: any) {
     return { ok: false, error: err?.name === 'AbortError' ? '连接超时' : (err?.message || '无法连接') }
   }
@@ -169,6 +169,51 @@ export async function submitClientSelfTask(
     return { ok: true, taskId: data.taskId as string, count: (data.count as number) || 0 }
   } catch (err: any) {
     return { ok: false, error: err?.message || '任务传导失败' }
+  }
+}
+
+/**
+ * 方案A 秒级下载：只下发「表格 + 字段 + 记录范围」，
+ * 客户端用已配置的 personal_base_token 调开放平台 API 秒级批量换链并下载。
+ * 飞书端不再逐条换取直链，因此点一下即可把所有下载瞬间交给电脑端。
+ */
+export async function quickDownload(
+  cfg: DesktopConfig,
+  payload: {
+    baseId: string
+    tableId: string
+    viewId: string
+    fieldIds: string[]
+    recordIds: string[]
+    name: string
+    mode: 'zip' | 'individual'
+    outputDir: string
+    concurrency: number
+  }
+): Promise<{ ok: boolean; taskId?: string; count?: number; mode?: string; error?: string }> {
+  try {
+    const resp = await fetch(`${baseUrl(cfg)}/api/quick-download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': cfg.token || '' },
+      body: JSON.stringify({
+        baseId: payload.baseId,
+        tableId: payload.tableId,
+        viewId: payload.viewId,
+        fieldIds: payload.fieldIds,
+        recordIds: payload.recordIds,
+        name: payload.name,
+        task_dir: payload.name,
+        mode: payload.mode,
+        zip_name: payload.mode === 'zip' ? payload.name : '',
+        output_dir: payload.outputDir,
+        concurrency: payload.concurrency
+      })
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${resp.status}` }
+    return { ok: true, taskId: data.taskId as string, count: (data.count as number) || 0, mode: data.mode }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '秒级任务传导失败' }
   }
 }
 
