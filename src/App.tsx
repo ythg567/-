@@ -312,6 +312,8 @@ export default function App() {
   const [progressOpen, setProgressOpen] = useState(false)
   /** 弹窗模式：下载 / 导出 IDM 链接 */
   const [progressMode, setProgressMode] = useState<'download' | 'export'>('download')
+  /** 下载工具对比浮层（点击「下载工具」旁的 ? 才展开） */
+  const [toolHelpOpen, setToolHelpOpen] = useState(false)
   /** 当前正在运行/最近完成的下载器实例，用于「取消」 */
   const activeDownloaderRef = useRef<AttachmentDownloader | null>(null)
   /** 保留最近一次下载器实例（finished 后仍在），供失败项单独重试复用缓存 */
@@ -819,12 +821,26 @@ export default function App() {
   const pollDesktopTask = (cfg: DesktopConfig, taskId: string) => {
     if (desktopTimerRef.current) window.clearInterval(desktopTimerRef.current)
     let lastLog = ''
+    let failCount = 0
     const tick = async () => {
       const res = await getDesktopTask(cfg, taskId)
       if (!res.ok || !res.task) {
-        setDownloadLog((l) => [...l, `查询任务失败：${res.error || '未知错误'}`])
+        failCount += 1
+        if (failCount === 1) setDownloadLog((l) => [...l, `查询任务失败：${res.error || '未知错误'}`])
+        // 连续多次查不到（客户端已重启 / 任务已被清除）：停止轮询并解除按钮禁用；
+        // 本地缓存保留，可在「我的 → 残留任务」里手动清除或继续。
+        if (failCount >= 3) {
+          if (desktopTimerRef.current) {
+            window.clearInterval(desktopTimerRef.current)
+            desktopTimerRef.current = null
+          }
+          setIsDownloading(false)
+          setIsPackaging(false)
+          setDownloadLog((l) => [...l, '任务已失效（客户端查不到该任务），已停止轮询；可在「我的 → 残留任务」中清除或继续'])
+        }
         return
       }
+      failCount = 0
       const t = res.task
       // 文件进度映射
       const items = new Map<number, any>()
@@ -904,6 +920,75 @@ export default function App() {
     }
     desktopTimerRef.current = window.setInterval(tick, 600)
     tick()
+  }
+
+  /** 残留任务（localStorage 缓存的客户端 taskId）查询结果 */
+  const [orphanTask, setOrphanTask] = useState<{
+    taskId: string
+    exists: boolean
+    status: string
+    error?: string
+  } | null>(null)
+  const [orphanChecking, setOrphanChecking] = useState(false)
+
+  /** 查询残留任务：读本地缓存，并向客户端确认该任务是否还存在 */
+  const handleCheckOrphanTask = async () => {
+    let tid: string | null = null
+    try {
+      tid = localStorage.getItem('feishu_desktop_active_task')
+    } catch {}
+    if (!tid) {
+      setOrphanTask(null)
+      await showToast('没有残留任务', 'info')
+      return
+    }
+    setOrphanChecking(true)
+    const res = await getDesktopTask(desktopCfg, tid)
+    setOrphanChecking(false)
+    if (res.ok && res.task) {
+      setOrphanTask({ taskId: tid, exists: true, status: res.task.status || 'unknown' })
+    } else {
+      setOrphanTask({ taskId: tid, exists: false, status: '已失效', error: res.error })
+    }
+  }
+
+  /** 清除残留任务：清本地缓存、停轮询、解除「下载中」禁用状态 */
+  const handleClearOrphanTask = async () => {
+    try {
+      localStorage.removeItem('feishu_desktop_active_task')
+    } catch {}
+    desktopTaskIdRef.current = null
+    if (desktopTimerRef.current) {
+      window.clearInterval(desktopTimerRef.current)
+      desktopTimerRef.current = null
+    }
+    setIsDownloading(false)
+    setIsPackaging(false)
+    setOrphanTask(null)
+    await showToast('已清除残留任务', 'success')
+  }
+
+  /** 继续残留任务：恢复轮询并打开进度弹窗 */
+  const handleResumeOrphanTask = async () => {
+    const tid = orphanTask?.taskId || desktopTaskIdRef.current
+    if (!tid) {
+      await showToast('没有可继续的残留任务', 'warning')
+      return
+    }
+    const ping = await pingDesktop(desktopCfg)
+    if (!ping.ok) {
+      await showToast(`无法连接本机客户端（${ping.error || '未知错误'}）`, 'warning')
+      return
+    }
+    if (!desktopCfg.token && ping.token) updateForm('desktopToken', ping.token)
+    const cfg = { ...desktopCfg, token: desktopCfg.token || ping.token || '' }
+    desktopTaskIdRef.current = tid
+    setIsDownloading(true)
+    setProgressOpen(true)
+    setProgressMode('download')
+    setDesktopPhase('downloading')
+    setDownloadLog((l) => [...l, `已续接残留任务（${tid}）`])
+    pollDesktopTask(cfg, tid)
   }
 
   /** 客户端自主换链：把任务描述发到客户端，由客户端登录态换链并下载 */
@@ -1019,6 +1104,8 @@ export default function App() {
     setDownloadLog((l) => [...l, `客户端已接管（开放平台模式），直链在后台换取，下载即将开始`])
     pollDesktopTask(cfg, r.taskId)
   }
+
+  void handleClientSelfDownload // 保留备用入口，避免未使用告警
 
   /** 本机客户端下载流程：先探测 → 收集直链 → 下发任务 → 轮询进度 */
   const handleDesktopDownload = async (selectedOnly: boolean) => {
@@ -1247,26 +1334,28 @@ export default function App() {
       return
     }
 
-    // 本机客户端模式（desktop / client）统一先探测：
-    // 方案A —— 客户端若已配置 personal_base_token，只发表格链接，
-    // 客户端直接调开放平台 API 秒级换链下载（飞书端零等待）。
-    if (form.downloadExecution === 'desktop' || form.downloadExecution === 'client') {
+    // 在客户端下载：先探测客户端是否在线
+    if (form.downloadExecution !== 'browser') {
       const ping = await pingDesktop(desktopCfg)
-      const autoToken = personalBaseToken || (await fetchPersonalBaseToken())
-      if (ping.ok && (ping.personalTokenConfigured || autoToken)) {
-        if (!desktopCfg.token && ping.token) updateForm('desktopToken', ping.token)
-        await handleQuickDownload(selectedOnly, ping.token || '', autoToken)
-        return
-      }
-      // 未配置个人令牌：保持原路径（插件 JSBridge 换链 → 下发直链），
-      // 正在使用本软件下载的旧用户完全不受影响。
       if (!ping.ok) {
         await showToast(`无法连接本机客户端（${ping.error || '未知错误'}）。请先启动「飞书附件下载器」。`, 'warning')
         return
       }
+      if (!desktopCfg.token && ping.token) updateForm('desktopToken', ping.token)
+      // 换链方式由用户显式选择：legacy=插件逐条换链（兜底）；token=表格授权码秒级换链
+      if (form.chainMode === 'legacy') {
+        setDownloadLog((l) => [...l, '换链方式：逐条换链（插件 JSBridge，较慢）'])
+        await handleDesktopDownload(selectedOnly)
+        return
+      }
+      const autoToken = personalBaseToken || (await fetchPersonalBaseToken())
+      if (ping.personalTokenConfigured || autoToken) {
+        await handleQuickDownload(selectedOnly, ping.token || '', autoToken)
+        return
+      }
+      // 选了授权码换链但当前拿不到授权码：提示并降级为逐条换链（较慢）
       setDownloadLog((l) => [...l, `未自动获取授权码（${personalTokenErrRef.current || '未知原因'}），本次改用逐条换链（较慢）`])
       await showToast(`未能自动获取授权码（${personalTokenErrRef.current || '未知原因'}），本次使用逐条换链（较慢）`, 'warning')
-      void handleClientSelfDownload // 保留备用
       await handleDesktopDownload(selectedOnly)
       return
     }
@@ -2073,15 +2162,11 @@ export default function App() {
                 下载工具
                 <button
                   type="button"
-                  className="inline-link"
-                  onClick={() =>
-                    showToast(
-                      '工具对比：浏览器下载（无需安装、受并发限制）｜IDM 队列 ef2（多线程加速、支持多级目录，需装 IDM + ef2.exe）',
-                      'info'
-                    )
-                  }
+                  className="help-dot"
+                  title="下载工具对比"
+                  onClick={() => setToolHelpOpen((v) => !v)}
                 >
-                  工具对比
+                  ?
                 </button>
               </label>
               <div className="form-control">
@@ -2098,39 +2183,16 @@ export default function App() {
                     />
                     <span>
                       <span className="exec-choice-title">在飞书端下载</span>
-                      <span className="exec-choice-desc">
-                        浏览器直接下载，无需安装。文件较多时受浏览器内存限制。
-                      </span>
                     </span>
                   </label>
                   <label
-                    className={`exec-choice${form.downloadExecution === 'client' ? ' active' : ''}`}
-                    onClick={() => updateForm('downloadExecution', 'client')}
-                  >
-                    <input
-                      type="radio"
-                      name="downloadExecution"
-                      checked={form.downloadExecution === 'client'}
-                      onChange={() => updateForm('downloadExecution', 'client')}
-                    />
-                    <span>
-                      <span className="exec-choice-title">
-                        客户端接管
-                        <span className="exec-badge">零等待</span>
-                      </span>
-                      <span className="exec-choice-desc">
-                        任务自动传导到电脑端，由客户端用已登录的飞书账号换链下载。
-                      </span>
-                    </span>
-                  </label>
-                  <label
-                    className={`exec-choice${form.downloadExecution === 'desktop' ? ' active' : ''}`}
+                    className={`exec-choice${form.downloadExecution !== 'browser' ? ' active' : ''}`}
                     onClick={() => updateForm('downloadExecution', 'desktop')}
                   >
                     <input
                       type="radio"
                       name="downloadExecution"
-                      checked={form.downloadExecution === 'desktop'}
+                      checked={form.downloadExecution !== 'browser'}
                       onChange={() => updateForm('downloadExecution', 'desktop')}
                     />
                     <span>
@@ -2138,12 +2200,63 @@ export default function App() {
                         在客户端下载
                         <span className="exec-badge">推荐</span>
                       </span>
-                      <span className="exec-choice-desc">
-                        由你电脑上的下载器完成，速度快、不限大小、支持多级目录。
-                      </span>
                     </span>
                   </label>
                 </div>
+
+                {form.downloadExecution !== 'browser' && (
+                  <div className="chain-mode">
+                    <div className="chain-mode-label">换链方式</div>
+                    <div className="chain-mode-group">
+                      <button
+                        type="button"
+                        className={`chain-pill${form.chainMode !== 'legacy' ? ' active' : ''}`}
+                        onClick={() => updateForm('chainMode', 'token')}
+                      >
+                        授权码换链（秒级）
+                      </button>
+                      <button
+                        type="button"
+                        className={`chain-pill${form.chainMode === 'legacy' ? ' active' : ''}`}
+                        onClick={() => updateForm('chainMode', 'legacy')}
+                      >
+                        逐条换链（较慢）
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {toolHelpOpen && (
+                  <div className="tool-help">
+                    <div className="tool-help-title">下载工具对比</div>
+                    <table className="tool-help-table">
+                      <thead>
+                        <tr>
+                          <th>方式</th>
+                          <th>速度</th>
+                          <th>说明</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>在飞书端下载</td>
+                          <td>中</td>
+                          <td>浏览器直接下载，无需安装；文件多时受浏览器内存限制。</td>
+                        </tr>
+                        <tr>
+                          <td>在客户端下载 · 授权码换链</td>
+                          <td>秒级</td>
+                          <td>用当前表格授权码批量换链后交给电脑端下载，需表格所有者或可管理权限。</td>
+                        </tr>
+                        <tr>
+                          <td>在客户端下载 · 逐条换链</td>
+                          <td>较慢</td>
+                          <td>插件逐条换链，无需授权码，文件多时较慢。</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2421,6 +2534,37 @@ export default function App() {
             )}
           </div>
 
+          <div className="card" style={{ padding: 14, marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>残留任务（本机缓存）</strong>
+              <button type="button" className="btn-secondary" disabled={orphanChecking} onClick={handleCheckOrphanTask}>
+                {orphanChecking ? '查询中…' : '查询'}
+              </button>
+            </div>
+            {orphanTask ? (
+              <div style={{ marginTop: 8, fontSize: 12 }}>
+                <div>
+                  任务 ID：<span style={{ wordBreak: 'break-all' }}>{orphanTask.taskId}</span>
+                </div>
+                <div style={{ marginTop: 4, color: orphanTask.exists ? '#3370ff' : '#d83931' }}>
+                  客户端状态：{orphanTask.exists ? orphanTask.status : '已失效（客户端中不存在）'}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <button type="button" className="btn-secondary" onClick={handleResumeOrphanTask}>
+                    继续
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={handleClearOrphanTask}>
+                    清除
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: '#8a94a6', fontSize: 12, marginTop: 6 }}>
+                点击「查询」查看本机缓存中残留的客户端任务，可清除或继续
+              </div>
+            )}
+          </div>
+
           <div className="card member-card">
             <div className="member-row">
               <div className="member-label">会员 ID</div>
@@ -2473,7 +2617,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.1.1
+            当前版本 2.1.2
           </div>
         </div>
       )}

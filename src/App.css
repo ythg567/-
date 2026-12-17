@@ -1967,3 +1967,99 @@ input:disabled {
   line-height: 1.5;
   margin: 6px 0 0;
 }
+
+
+/* ===== 下载工具对比（? 浮层）与换链方式 ===== */
+.help-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  padding: 0;
+  border: 1px solid #c9cdd4;
+  border-radius: 50%;
+  background: #fff;
+  color: #646a73;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.help-dot:hover {
+  border-color: #3370ff;
+  color: #3370ff;
+}
+
+.tool-help {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid #dbe7ff;
+  border-radius: 8px;
+  background: #f7faff;
+  font-size: 12px;
+  color: #1f2329;
+}
+
+.tool-help-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.tool-help-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.tool-help-table th,
+.tool-help-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid #e8eefc;
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.5;
+}
+
+.tool-help-table th {
+  color: #646a73;
+  font-weight: 500;
+}
+
+.chain-mode {
+  margin-top: 10px;
+}
+
+.chain-mode-label {
+  font-size: 12px;
+  color: #646a73;
+  margin-bottom: 5px;
+}
+
+.chain-mode-group {
+  display: flex;
+  gap: 8px;
+}
+
+.chain-pill {
+  flex: 1 1 0;
+  padding: 6px 8px;
+  border: 1px solid #dee0e3;
+  border-radius: 6px;
+  background: #fff;
+  color: #1f2329;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chain-pill:hover {
+  border-color: #3370ff;
+}
+
+.chain-pill.active {
+  border-color: #3370ff;
+  background: #f0f5ff;
+  color: #3370ff;
+  font-weight: 600;
+}

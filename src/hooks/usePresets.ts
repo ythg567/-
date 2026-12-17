@@ -45,6 +45,8 @@ export interface FormState {
   concurrency: number
   /** 下载执行方式：browser=浏览器下载 / desktop=本机客户端下载 */
   downloadExecution: 'browser' | 'desktop' | 'client'
+  /** 换链方式：token=表格授权码秒级换链 / legacy=逐条换链（兜底较慢） */
+  chainMode: 'token' | 'legacy'
   /** 本机客户端连接地址（desktop 模式） */
   desktopHost: string
   /** 本机客户端连接端口（desktop 模式） */
@@ -93,6 +95,7 @@ export const defaultForm: FormState = {
   emptyFieldHandling: 'ignore',
   concurrency: 10,
   downloadExecution: 'browser',
+  chainMode: 'token',
   desktopHost: '127.0.0.1',
   desktopPort: 11549,
   desktopToken: '',
