@@ -1350,12 +1350,16 @@ export default function App() {
       }
       const autoToken = personalBaseToken || (await fetchPersonalBaseToken())
       if (ping.personalTokenConfigured || autoToken) {
+        if (!autoToken) {
+          setDownloadLog((l) => [...l, '使用客户端已保存的表格授权码（方案A）秒级换链'])
+        }
         await handleQuickDownload(selectedOnly, ping.token || '', autoToken)
         return
       }
       // 选了授权码换链但当前拿不到授权码：提示并降级为逐条换链（较慢）
-      setDownloadLog((l) => [...l, `未自动获取授权码（${personalTokenErrRef.current || '未知原因'}），本次改用逐条换链（较慢）`])
-      await showToast(`未能自动获取授权码（${personalTokenErrRef.current || '未知原因'}），本次使用逐条换链（较慢）`, 'warning')
+      const noTokenWhy = personalTokenErrRef.current || '未知原因'
+      setDownloadLog((l) => [...l, `未拿到授权码（${noTokenWhy}）；客户端也未保存授权码 → 本次改用逐条换链（较慢）`])
+      await showToast(`未拿到授权码（${noTokenWhy}）。请到电脑端客户端「设置 → 表格授权码」粘贴该表授权码并点「验证」（会自动保存），再点下载即可秒级换链；本次先用逐条换链（较慢）`, 'warning')
       await handleDesktopDownload(selectedOnly)
       return
     }
@@ -2617,7 +2621,7 @@ export default function App() {
           </div>
 
           <div className="version" onClick={handleVersionClick} title="" style={{ cursor: 'pointer' }}>
-            当前版本 2.1.2
+            当前版本 2.1.3
           </div>
         </div>
       )}
